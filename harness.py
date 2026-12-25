@@ -55,6 +55,7 @@ class Proofline(engine.Agent):
         self.actions = 0
         self.repeat = 0
         self.previous = None
+        self.phase = 0
         if not engine.MODEL.startswith("gemini-"):
             self.effort = {}
         self.tools.append(engine.tool("verify_delivery",
@@ -148,9 +149,22 @@ class Proofline(engine.Agent):
         out = await super().run_tool(name, args)
         if self.repeat >= 2:
             out += "\nRepeated action. Change method or record the blocker. Do not duplicate side effects."
-        if self.actions in (12, 45, 100) or self.actions % 75 == 0:
-            out += f"\n{self.spent}/{self.limit} counted tokens. Save a feasible version and test the weakest assumption."
+        out += self.checkpoint()
         return out
+
+    def checkpoint(self):
+        fraction = self.spent / max(1, self.limit)
+        phase = (3 if fraction >= .72 else 2 if fraction >= .42 else
+                 1 if fraction >= .16 or self.actions >= 5 else 0)
+        if phase <= self.phase:
+            return ""
+        self.phase = phase
+        advice = {
+            1: "End broad exploration now. Use the NEXT tool call to write a working generator or draft from evidence already collected. Target the required filenames and schema. Record unknowns, never invent readings.",
+            2: "Run the generator and save a usable version at the requested destination NOW. Package it before making further improvements. For app tasks save only authorized changes.",
+            3: "Stop exploration. Check the actual submission path, reopen the package and verify_delivery now. Fix only blocking errors. No tools will run in the final answer."
+        }
+        return f"\nController checkpoint {self.spent}/{self.limit} tokens. " + advice[phase]
 
     async def audit(self):
         left = self.session.time_left()
