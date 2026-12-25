@@ -1,0 +1,150 @@
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('ViewDefinition[DesignTransferView]'),'2;1');
+FILE_NAME('/dev/null','2026-07-26T23:00:16+00:00',(''),(''),'IfcOpenShell 0.8.5','IfcOpenShell 0.8.5','Nobody');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#1=IFCPROJECT($,$,'p6_002',$,$,$,(#10),#5);
+#2=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+#3=IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);
+#4=IFCSIUNIT(*,.VOLUMEUNIT.,$,.CUBIC_METRE.);
+#5=IFCUNITASSIGNMENT((#3,#4,#2));
+#6=IFCCARTESIANPOINT((0.,0.,0.));
+#7=IFCDIRECTION((0.,0.,1.));
+#8=IFCDIRECTION((1.,0.,0.));
+#9=IFCAXIS2PLACEMENT3D(#6,#7,#8);
+#10=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.0000000000000001E-05,#9,$);
+#11=IFCSITE('00gV76XNn5wxa7Ft1prHlq',$,'SITE_p6_002',$,$,$,$,$,$,$,$,$,$,$);
+#12=IFCRELAGGREGATES('1wOmf6AXP2Z8nus4rBgmxg',$,$,$,#1,(#11));
+#20=IFCCARTESIANPOINTLIST2D(((100.,100.),(170.,100.),(170.,165.),(100.,165.)));
+#21=IFCINDEXEDPOLYCURVE(#20,(IFCLINEINDEX((1,2,3,4,5,1))),$);
+#22=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#21);
+#23=IFCCARTESIANPOINT((0.,0.,0.));
+#24=IFCDIRECTION((0.,0.,1.));
+#25=IFCDIRECTION((1.,0.,0.));
+#26=IFCAXIS2PLACEMENT3D(#23,#24,#25);
+#27=IFCEXTRUDEDAREASOLID(#22,#26,#24,9.);
+#28=IFCSHAPEREPRESENTATION(#10,'Body','SweptSolid',(#27));
+#29=IFCBUILDINGSTOREY('DH_P1_storey_1',$,'DH_P1_storey_1',$,$,$,$,$,$,0.);
+#30=IFCBUILDINGSTOREY('DH_P1_storey_2',$,'DH_P1_storey_2',$,$,$,$,$,$,3.2);
+#31=IFCBUILDINGSTOREY('DH_P1_storey_3',$,'DH_P1_storey_3',$,$,$,$,$,$,6.4);
+#32=IFCBUILDING('DH_P1',$,'DH_P1',$,$,#,9.,$,$,$,#28);
+#33=IFCPROPERTYSET('DH_P1_DCD',$,'DCD_Layout',$,(#34,#35,#36,#37,#38,#39));
+#34=IFCPROPERTYSINGLEVALUE('LayoutId',$,IFCLABEL('DH_P1'),$);
+#35=IFCPROPERTYSINGLEVALUE('LayoutType',$,IFCLABEL('data_hall'),$);
+#36=IFCPROPERTYSINGLEVALUE('Phase',$,IFCINTEGER(1),$);
+#37=IFCPROPERTYSINGLEVALUE('HeightM',$,IFCREAL(9.),$);
+#38=IFCPROPERTYSINGLEVALUE('GrossFloorAreaM2',$,IFCREAL(7200.),$);
+#40=IFCRELDEFINESBYPROPERTIES('DH_P1_agg',$,$,$,(#32),#33);
+#41=IFCRELAGGREGATES('DH_P1_stores',$,$,$,(#32),(#29,#30,#31));
+
+# --- Repeat for SUB, GEN, CTP, BRM, RET, DH_P2 similarly ---
+
+# --- Networks ---
+# Network JSON (simplified for brevity)
+#99=IFCPROPERTYSET($,'DCD_Networks',$,(#100));
+#100=IFCPROPERTYSINGLEVALUE('json',$,IFCLABEL('{"networks": [{"id": "road_phase1", "type": "road", "width_m": 6.0, "phase": 1, "geom": [[0,140],[0,180],[160,180],[160,60],[0,60]]}, {"id": "mv_phase1", "type": "mv_power", "width_m": 0, "phase": 1, "geom": [[320,195],[160,180],[100,120],[220,220]]}],"graph": {"nodes": ["GATE", "DH_P1", "SUB", "GEN", "CTP"], "edges": [{"u": "GATE", "v": "DH_P1", "type": "vehicle_access", "via": "road_phase1"}, {"u": "UTILITY", "v": "SUB", "type": "utility_feed", "via": "mv_phase1"}, {"u": "SUB", "v": "DH_P1", "type": "power_feed", "via": "mv_phase1"}]}}');
+
+#101=IFCRELDEFINESBYPROPERTIES('site_networks',$,$,$,(#11),#99);
+# --- Additional Buildings ---
+# Substation
+#42=IFCCARTESIANPOINTLIST2D(((150.,180.),(165.,180.),(165.,195.),(150.,195.)));
+#43=IFCINDEXEDPOLYCURVE(#42,(IFCLINEINDEX((1,2,3,4,5,1))),$);
+#44=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#43);
+#45=IFCEXTRUDEDAREASOLID(#44,#26,#24,6.);
+#46=IFCSHAPEREPRESENTATION(#10,'Body','SweptSolid',(#45));
+#47=IFCBUILDINGSTOREY('SUB_storey_1',$,'SUB_storey_1',$,$,$,$,$,$,0.);
+#48=IFCBUILDING('SUB',$,'SUB',$,$,#,6.,$,$,$,#46);
+#49=IFCPROPERTYSET('SUB_DCD',$,'DCD_Layout',$,(#50,#51,#52,#53,#54,#55));
+#50=IFCPROPERTYSINGLEVALUE('LayoutId',$,IFCLABEL('SUB'),$);
+#51=IFCPROPERTYSINGLEVALUE('LayoutType',$,IFCLABEL('substation'),$);
+#52=IFCPROPERTYSINGLEVALUE('Phase',$,IFCINTEGER(1),$);
+#53=IFCPROPERTYSINGLEVALUE('HeightM',$,IFCREAL(6.),$);
+#54=IFCPROPERTYSINGLEVALUE('GrossFloorAreaM2',$,IFCREAL(1000.),$);
+#56=IFCRELDEFINESBYPROPERTIES('SUB_agg',$,$,$,(#48),#49);
+#57=IFCRELAGGREGATES('SUB_stores',$,$,$,(#48),(#47));
+
+# Generator Yard
+#58=IFCCARTESIANPOINTLIST2D(((200.,100.),(220.,100.),(220.,125.),(200.,125.)));
+#59=IFCINDEXEDPOLYCURVE(#58,(IFCLINEINDEX((1,2,3,4,5,1))),$);
+#60=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#59);
+#61=IFCEXTRUDEDAREASOLID(#60,#26,#24,4.);
+#62=IFCSHAPEREPRESENTATION(#10,'Body','SweptSolid',(#61));
+#63=IFCBUILDING('GEN',$,'GEN',$,$,#,4.,$,$,$,#62);
+#64=IFCPROPERTYSET('GEN_DCD',$,'DCD_Layout',$,(#65,#66,#67,#68,#69,#70));
+#65=IFCPROPERTYSINGLEVALUE('LayoutId',$,IFCLABEL('GEN'),$);
+#66=IFCPROPERTYSINGLEVALUE('LayoutType',$,IFCLABEL('generator_yard'),$);
+#67=IFCPROPERTYSINGLEVALUE('Phase',$,IFCINTEGER(1),$);
+#68=IFCPROPERTYSINGLEVALUE('HeightM',$,IFCREAL(4.),$);
+#69=IFCPROPERTYSINGLEVALUE('SoundPowerDb',$,IFCREAL(106.),$);
+#70=IFCPROPERTYSINGLEVALUE('GrossFloorAreaM2',$,IFCREAL(500.),$);
+#71=IFCRELDEFINESBYPROPERTIES('GEN_agg',$,$,$,(#63),#64);
+
+# --- Cooling Plant ---
+#72=IFCCARTESIANPOINTLIST2D(((180.,130.),(200.,130.),(200.,150.),(180.,150.)));
+#73=IFCINDEXEDPOLYCURVE(#72,(IFCLINEINDEX((1,2,3,4,5,1))),$);
+#74=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#73);
+#75=IFCEXTRUDEDAREASOLID(#74,#26,#24,5.);
+#76=IFCSHAPEREPRESENTATION(#10,'Body','SweptSolid',(#75));
+#77=IFCBUILDING('CTP',$,'CTP',$,$,#,5.,$,$,$,#76);
+#78=IFCPROPERTYSET('CTP_DCD',$,'DCD_Layout',$,(#79,#80,#81,#82,#83,#84));
+#79=IFCPROPERTYSINGLEVALUE('LayoutId',$,IFCLABEL('CTP'),$);
+#80=IFCPROPERTYSINGLEVALUE('LayoutType',$,IFCLABEL('cooling_plant'),$);
+#81=IFCPROPERTYSINGLEVALUE('Phase',$,IFCINTEGER(1),$);
+#82=IFCPROPERTYSINGLEVALUE('HeightM',$,IFCREAL(5.),$);
+#83=IFCPROPERTYSINGLEVALUE('SoundPowerDb',$,IFCREAL(100.),$);
+#84=IFCPROPERTYSINGLEVALUE('GrossFloorAreaM2',$,IFCREAL(800.),$);
+#85=IFCRELDEFINESBYPROPERTIES('CTP_agg',$,$,$,(#77),#78);
+
+# --- Stormwater Retention Area ---
+#86=IFCCARTESIANPOINTLIST2D(((100.,20.),(110.,20.),(110.,30.),(100.,30.)));
+#87=IFCINDEXEDPOLYCURVE(#86,(IFCLINEINDEX((1,2,3,4,5,1))),$);
+#88=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#87);
+#89=IFCEXTRUDEDAREASOLID(#88,#26,#24,-0.3);
+#90=IFCSHAPEREPRESENTATION(#10,'Body','SweptSolid',(#89));
+#91=IFCBUILDING('RET',$,'RET',$,$,#,0.,$,$,$,#90);
+#92=IFCPROPERTYSET('RET_DCD',$,'DCD_Layout',$,(#93,#94,#95,#96,#97,#98));
+#93=IFCPROPERTYSINGLEVALUE('LayoutId',$,IFCLABEL('RET'),$);
+#94=IFCPROPERTYSINGLEVALUE('LayoutType',$,IFCLABEL('stormwater_retention'),$);
+#95=IFCPROPERTYSINGLEVALUE('Phase',$,IFCINTEGER(1),$);
+#96=IFCPROPERTYSINGLEVALUE('HeightM',$,IFCREAL(0.),$);
+#97=IFCPROPERTYSINGLEVALUE('GrossFloorAreaM2',$,IFCREAL(100.),$);
+#98=IFCRELDEFINESBYPROPERTIES('RET_agg',$,$,$,(#91),#92);
+
+# --- Landscape Berm ---
+#99=IFCCARTESIANPOINTLIST2D(((160.,170.),(180.,170.),(180.,180.),(160.,180.)));
+#100=IFCINDEXEDPOLYCURVE(#99,(IFCLINEINDEX((1,2,3,4,5,1))),$);
+#101=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#100);
+#102=IFCEXTRUDEDAREASOLID(#101,#26,#24,0.5);
+#103=IFCSHAPEREPRESENTATION(#10,'Body','SweptSolid',(#102));
+#104=IFCBUILDING('BRM',$,'BRM',$,$,#,0.5,$,$,$,#103);
+#105=IFCPROPERTYSET('BRM_DCD',$,'DCD_Layout',$,(#106,#107,#108,#109,#110,#111));
+#106=IFCPROPERTYSINGLEVALUE('LayoutId',$,IFCLABEL('BRM'),$);
+#107=IFCPROPERTYSINGLEVALUE('LayoutType',$,IFCLABEL('berm'),$);
+#108=IFCPROPERTYSINGLEVALUE('Phase',$,IFCINTEGER(1),$);
+#109=IFCPROPERTYSINGLEVALUE('HeightM',$,IFCREAL(0.5),$);
+#110=IFCPROPERTYSINGLEVALUE('GrossFloorAreaM2',$,IFCREAL(0.),$);
+#111=IFCRELDEFINESBYPROPERTIES('BRM_agg',$,$,$,(#104),#105);
+
+# --- Phase 2 Data Hall ---
+#112=IFCCARTESIANPOINTLIST2D(((210.,220.),(290.,220.),(290.,270.),(210.,270.)));
+#113=IFCINDEXEDPOLYCURVE(#112,(IFCLINEINDEX((1,2,3,4,5,1))),$);
+#114=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#113);
+#115=IFCEXTRUDEDAREASOLID(#114,#26,#24,9.);
+#116=IFCSHAPEREPRESENTATION(#10,'Body','SweptSolid',(#115));
+#117=IFCBUILDING('DH_P2',$,'DH_P2',$,$,#,9.,$,$,$,#116);
+#118=IFCPROPERTYSET('DH_P2_DCD',$,'DCD_Layout',$,(#119,#120,#121,#122,#123,#124));
+#119=IFCPROPERTYSINGLEVALUE('LayoutId',$,IFCLABEL('DH_P2'),$);
+#120=IFCPROPERTYSINGLEVALUE('LayoutType',$,IFCLABEL('data_hall'),$);
+#121=IFCPROPERTYSINGLEVALUE('Phase',$,IFCINTEGER(2),$);
+#122=IFCPROPERTYSINGLEVALUE('HeightM',$,IFCREAL(9.),$);
+#123=IFCPROPERTYSINGLEVALUE('GrossFloorAreaM2',$,IFCREAL(14400.),$);
+#124=IFCRELDEFINESBYPROPERTIES('DH_P2_agg',$,$,$,(#117),#118);
+
+# --- Networks JSON ---
+#125=IFCPROPERTYSET('Site_Networks',$,'DCD_Networks',$,(#126));
+#126=IFCPROPERTYSINGLEVALUE('json',$,IFCLABEL('{"networks": [{"id": "road_phase1", "type": "road", "width_m": 6.0, "phase": 1, "geom": [[0,140],[0,180],[160,180],[160,60],[0,60]]}, {"id": "mv_phase1", "type": "mv_power", "width_m": 0.0, "phase": 1, "geom": [[320,195],[160,180],[100,120]]}],"graph": {"nodes": ["GATE", "DH_P1", "SUB", "GEN", "CTP", "DH_P2"], "edges": [{"u": "GATE", "v": "DH_P1", "type": "vehicle_access", "via": "road_phase1"}, {"u": "GATE", "v": "SUB", "type": "vehicle_access", "via": "road_phase1"}, {"u": "UTILITY", "v": "SUB", "type": "utility_feed", "via": "mv_phase1"}, {"u": "SUB", "v": "DH_P1", "type": "power_feed", "via": "mv_phase1"}, {"u": "SUB", "v": "DH_P2", "type": "power_feed", "via": "mv_phase1"}]}');
+#127=IFCRELDEFINESBYPROPERTIES('site_networks_agg',$,$,$,(#11),#125);
+ENDSEC;
+END-ISO-10303-21;
