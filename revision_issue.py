@@ -24,6 +24,53 @@ def sequence(group,tags):
     return ';'.join(k for k in group.order if k in tags)
 
 
+def work_order(c,group):
+    """Translate a markup into an issue action. The markup ID is the primary reference."""
+    location=f'{c.sheet} / {c.view}'
+    if c.add:
+        title=group.all[c.new].title
+        return (f'Include {title} on new sheet {c.new}. '
+                f'Add a callout at {location} and trace it to the new view.')
+    source=plain(c.data['probable_action']).strip(' .')
+    verb,_,subject=source.partition(' ')
+    verb=verb.casefold()
+    obj=re.sub(r'^(?:the|an?|that)\s+','',subject,flags=re.I)
+    if verb=='delete':
+        old,_,rest=obj.partition(' and ')
+        follow='Reconcile all linked references before plotting.'
+        if rest:
+            if len(re.findall(r'\w+',rest))<=11:
+                follow='After removal, '+rest+'.'
+            else:
+                follow=f'Complete the associated change in markup {c.name}. Check the affected interfaces on the final plot.'
+        if len(re.findall(r'\w+',old))<=10:
+            return f'Remove {old} at {location}. '+follow
+    labels={'revise':'Correct', 'add':'Insert', 'consider':'Adopt the suggested change to'}
+    if verb in labels and len(re.findall(r'\w+',obj))<=12:
+        return f'{labels[verb]} {obj} at {location}.'
+    return (f'Apply the {c.kind.lower()} specified in markup {c.name} at {location}. '
+            'Check the revised view against the recorded basis before closing.')
+
+
+def rate_obligation(key):
+    """Describe the accounting unit that a reviewer can independently count."""
+    hints={'Re-issue bundle setup':'Count each independently released drawing package once.',
+           'Sheet re-issue':'Charge each sheet in the issue, including newly drafted sheets.',
+           'Markup incorporation':'Measure the accepted drawing changes in square inches after inset correction.',
+           'Added sheet':'Add a single drafting allowance per new sheet to its regular issue cost.',
+           'Revision delta and cloud':'Count the marked sheets when issuing an amendment.',
+           'Revision block overflow - replace oldest':'Price replacement per full block. Keep the superseded record.',
+           'Revision block overflow - spill':'Charge relayout only for congested sheets that continue above a full block.',
+           'Added sheet plot size':'Include each additional plot in the file size check.',
+           'Non-concurrence documentation':'Allow for the written basis of every documented dissent.',
+           'Production throughput':'Round the drawing team duration up to a whole production day.',
+           'Bundle processing':'Allow a separate handling interval for each delivery package.',
+           'Non-concurrence processing':'Add time for every individual dissent in the issue.',
+           'Production start':'Begin drawing production no earlier than the authorized start.'}
+    if key not in hints:raise ValueError('unknown production allowance')
+    return hints[key]
+
+
 def register_comments(b,reasons):
     g=b.group
     rows=[]
@@ -39,14 +86,13 @@ def register_comments(b,reasons):
                 changed={c.sheet}
                 if c.add:changed.add(c.new)
                 impacted=c.impacted-changed
-                resolution=('Incorporate at '+c.sheet+' / '+c.view+'. '+c.data['probable_action']+
-                    (f' Issue {c.new} as a new sheet and update the originating reference.' if c.add else '')+
+                resolution=(work_order(c,g)+
                     (' Backcheck the linked views on '+sequence(g,impacted)+'.' if impacted else ' Recheck the edited view in context.'))
                 closure='INCORPORATED'
             else:
                 action='NON_CONCUR'
-                resolution=reasons.get(c.name,('Retain the present arrangement for '+c.note.lower()+
-                    '. This is a drafting preference without a demonstrated criteria violation. '
+                resolution=reasons.get(c.name,(f'Retain view {c.view} as drawn on {c.sheet}. '
+                    'This is a drafting preference without a demonstrated criteria violation. '
                     'Recheck legibility at plot scale and refer any obscured information to the designer.'))
                 closure='CLOSED_ELEVATED' if c.tombstone else 'NON_CONCUR_DOCUMENTED'
             if c.tombstone:
@@ -217,7 +263,7 @@ def register(p,selection):
     row('co','4','Charge extension costs on the affected milestone.',sets,f'{p.step:g} d + {p.quad:g} d²','USD')
     row('co','5','Start production no earlier than the authorized date.',sets,str(p.start),'date')
     for text,_,value,unit,note in p.rec.book('production_rate_schedule')['PRODUCTION RATES'][3:]:
-        if text and value is not None:row('rates',text,plain(note),sets,str(value),unit)
+        if text and value is not None:row('rates',text,rate_obligation(text),sets,str(value),unit)
     return schedule(p.rec.raw('constraint_register_template'),{'CONSTRAINT REGISTER':out})
 
 

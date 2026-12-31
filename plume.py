@@ -206,6 +206,33 @@ def resolution(m,a):
 
 
 
+def residual_bands(text):
+    """Reduce an iteration log to numerical envelopes. Do not equate iterations with time."""
+    windows=list(re.finditer(r'\bIter\s+(\d+)\s*[-–]\s*(\d+)\s*:',text,re.I))
+    val=r'(\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)'
+    frames=[]
+    for j,w in enumerate(windows):
+        body=text[w.end():(windows[j+1].start() if j+1<len(windows) else w.end()+500)]
+        if int(w[1])>=int(w[2]):continue
+        bands={}
+        for a,b,k in re.findall(val+r'\s+to\s+'+val+r'\s*\((Ux|p)\s+initial\s+residual\)',body,re.I):
+            low,high=map(float,(a,b))
+            if not (0<low<=high and math.isfinite(high/low)):raise ValueError('invalid residual band')
+            key=k.lower()
+            if key in bands:raise ValueError('ambiguous residual band')
+            bands[key]=(low,high)
+        if set(bands)=={'ux','p'}:
+            frames.append((int(w[1]),int(w[2]),bands))
+    if not frames:return 'No paired initial residual bounds could be verified in the iteration record'
+    first,last,bands=frames[-1]
+    widths=[]
+    for k in ('Ux','p'):
+        lo,hi=bands[k.lower()]
+        widths.append(f'{k} {lo:.3g}–{hi:.3g} (max/min {hi/lo:.2f}×)')
+    return (f'[R8] Iterations {first}–{last} give these initial residual ranges after startup. '
+            +', '.join(widths)+'. These spans quantify the variability. They give no decay rate or period')
+
+
 def time_record(a):
     s=a.take('^log.solve')
     a.s=s
@@ -225,7 +252,7 @@ def time_record(a):
     a.observed=numeric(r'matching period of ~([\d.]+) s',s)
     a.tempamp=numeric(r'~([\d.]+) K peak-to-peak',s)
     a.velamp=numeric(r'~([\d.]+) m/s on Uz',s)
-    a.pp=lookup(r'Iter [\d–-]+:.*?\(p initial residual\)',plain(s.replace('//','')),group=0)
+    a.pp=residual_bands(plain(s.replace('//','')))
     a.ac=re.search(r'autocorrelation of the last (\d+) residual samples at ~(\d+) outer iterations',
                    plain(s.replace('//','')),re.I)
     a.probe=lookup(r'(probe \d+ \([^)]*\)) oscillate',plain(s.replace('//','')))

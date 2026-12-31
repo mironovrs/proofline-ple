@@ -169,7 +169,11 @@ def register(p):
     add('bim','Rules the generator enforces','Coordinate both JSON objects with the schedule and wall checks.')
     add('form','instructions','Keep one row per tag with zero pier entries for conventional foundations.')
     if len(out)>96:raise ValueError('review citation scope')
-    return schedule(p.rec.raw('constraint_register_template'),{'CONSTRAINT REGISTER':out})
+    return schedule(p.rec.raw('constraint_register_template'),{'CONSTRAINT REGISTER':out},guide=[
+        'Reading the issued register',
+        f'Trace each of the {len(out)} entries to its source document and local clause.',
+        'Use the scope field to find the affected tags. Read values with their units and individual limits.',
+        'Refer unresolved scope or authority conflicts to the engineer before release.'])
 
 
 def matrix(p):
@@ -339,7 +343,13 @@ def packet(p,challenge=''):
     raw=p.rec.raw('schedule_TEMPLATE')
     title='FOUNDATION SCHEDULE'
     fields=p.rec.book('schedule_TEMPLATE')[title][0]
-    table=schedule(raw,{title:schedule_data(geo,fields)})
+    records=schedule_data(geo,fields)
+    table=schedule(raw,{title:records},guide=[
+        'Reading the issued foundation schedule',
+        f'Use the tag to join these {len(records)} foundations to the coordinated geometry.',
+        'Read each dimension in the units shown in its column heading.',
+        'A zero pier count denotes direct founding. Check improved tags against the improvement plan.',
+        'Check the option matrix for movement and the basis for limits on interpolation.'])
     return bundle({'foundation_geometry.json':geo,'ground_improvement_plan.json':gi,
         'foundation_schedule.xlsx':table,'foundation_feasibility_matrix.md':matrix(p),
         'constraint_register.xlsx':register(p),'design_basis.md':narrative(p,program,challenge)})

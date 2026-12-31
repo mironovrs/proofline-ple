@@ -4,6 +4,8 @@
 
 Proofline is an engineering agent for [Physical Engineering’s Last Exam](https://ple-bench.com/competition/guide). A calculation can be right and still disappear when an estimate is copied to a workbook, a drawing is revised, or a specification is issued. Proofline tries to detect the break at the point of delivery.
 
+**Research materials.** The [companion study](https://github.com/mironovrs/proofline-ple/tree/paper/paper) contains the figures, aggregate tables and reproduction steps. The branch keeps experimental grades and plotting dependencies outside the harness build. The study distinguishes the two-model experiment from the later delivery revision in this checkout.
+
 ## Start with a failure you can reproduce
 
 Run these commands from this folder in a Python 3.12 environment with the pinned requirements. They use synthetic inputs and mocked model calls. The transport test binds loopback.
@@ -32,6 +34,14 @@ The first study changes two line items while preserving their sum. Try checking 
 
 This software produces review drafts. It does not certify safety or suitability for construction.
 
+## What survives a change?
+
+Consider a constraint with four units of slack. Two uncertain coefficients could consume three units each. A third has no effect. If one full deviation is allowed, one unit of slack remains. How far can that assumption move? The next shock can consume only one third of its allowance. The limiting uncertainty budget is therefore 1⅓, even though three coefficients were declared.
+
+The workbench solves the linear or mixed-integer design with a dual formulation. For each uncertain row, `robust.verify` then sorts the products of the chosen values and the coefficient radii, spends the available margin and identifies the next limiting coefficient. It distinguishes full coverage from a fractional limit. `test_issuance.py` checks the resulting threshold against 120 independently solved linear programs. These bounds apply to the stated linear model and the particular decision vector. They give no probabilities.
+
+The same tests perturb DXF primitives while keeping their type and layer. The reader compares the actual vertices in a common coordinate system. A second set checks differences between absolute temperature and temperature rise, power and energy, mass and force, and columns with the same sum but different identifiers.
+
 ## Run with the official kit
 
 Use [Google's kit](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3) on Linux with Docker, uv, Harbor 0.20.0 with websockets and approved access to the [dataset](https://huggingface.co/datasets/google/physical-engineerings-last-exam). Keep tokens, project records, logs and experimental copies outside this checkout. Use a disposable working copy for new runs. Export updates the working copy.
@@ -58,6 +68,8 @@ The control sets `PROOF_LIBRARY=off`. It keeps the general loop, workbench, file
 | SEISMIC_SAMPLES | 90 | 120 | 240 |
 
 ## Replicate the targeted studies
+
+The submitted export omits four application tasks and a specification task because of the material their exports can include. Missing tasks count as zero. Optional trajectories are excluded. The code creates its own deliverables at runtime. Do not copy the dataset or private application state into a public checkout.
 
 - `python studies/registry.py ../study-a` creates a **new** study tree from a committed checkout. Repeat with fresh paths for `--exact`, `--wide` and both flags. This restores the two cable modules used in the factorial, toggling filename spelling and requirement coverage. Configure each copy before evaluation, commit it locally, and run the cable task afresh. Other controller files are at this release. Compare the schedule and narrative bytewise and inspect any changes in drawing and workbook metadata. Never patch graded output.
 - `python studies/ducts.py INPUTS OUT.csv` repeats the mutual-heating sensitivity with authorized project records. The perturbation increases neighboring currents only. Each solution is checked at the issued duty as well as against the chosen stress.

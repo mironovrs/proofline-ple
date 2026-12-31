@@ -23,7 +23,10 @@ HELP={
     'optimize': 'Minimize cost. JSON variables maps names to {min(default 0),max,cost,integer(default true)}. '
       'Use nonnegative variables. rows is a list of {id,a:{variable:coefficient},min and/or max,unit}. '
       'Optional radius:{variable:absolute coefficient tolerance}, gamma: total number of simultaneous '
-      'worst variations per row, fractions allowed. Set gamma=0 for nominal. Check active physical constraints independently.',
+      'worst variations per row, fractions allowed. Set gamma=0 for nominal. For uncertain rows see full_box_rows '
+      'and least_reserve. max_gamma is the largest supported budget at this fixed design. The next coefficient '
+      'is marginal after full_shocks complete shocks in descending order of radius times value. '
+      'This is a deterministic stress bound, not a probability. Verify active physical constraints independently.',
     'report': 'DOCX or PDF. JSON title, subject, optional header:{To,From,Date}, '
       'sections:[{heading,paragraphs:[string],optional table:{columns:[string],rows:[[value]]}}]. '
       'Optional DOCX template path and fields mapping numeric paragraph index strings to replacements. '
@@ -151,12 +154,42 @@ def drawing(out,doc,template=None):
             m.add_lwpolyline(o['points'],format='xy',close=bool(o.get('closed')),**kw)
         else:raise ValueError('entity type or dimensions')
     raw=exports.drawing(d)
+    check_drawing(raw,doc,units)
+    return raw
+
+
+def check_drawing(raw,doc,units):
+    """Compare the requested primitives with the CAD reader's geometry in world coordinates."""
     d2=rs.dxf(raw)
     if d2.units!=units:raise ValueError('drawing units')
+    def scalar(a,b):
+        if (type(a) not in (int,float) or not math.isfinite(a) or not math.isfinite(b) or
+                not math.isclose(a,b,abs_tol=1e-8,rel_tol=1e-13)):
+            raise ValueError('drawing coordinate readback')
+    def point(a,b):
+        if len(a)!=2:raise ValueError('plan coordinates must be two dimensional')
+        scalar(a[0],b[0])
+        scalar(a[1],b[1])
+        scalar(0.,b[2])
     for o,e in zip(doc['entities'],d2.modelspace(),strict=True):
         if o['type']!=e.dxftype() or o['layer']!=e.dxf.layer:raise ValueError('entity type or layer readback')
-        if e.dxftype()=='TEXT' and e.dxf.text!=o['text']:raise ValueError('text readback')
-    return raw
+        if e.dxftype()=='LINE':
+            point(o['points'][0],e.dxf.start)
+            point(o['points'][1],e.dxf.end)
+        elif e.dxftype()=='LWPOLYLINE':
+            if bool(e.closed)!=bool(o.get('closed',False)) or e.has_arc:
+                raise ValueError('polyline closure or curvature')
+            for a,b in zip(o['points'],e.vertices_in_wcs(),strict=True):point(a,b)
+        elif e.dxftype()=='CIRCLE':
+            point((o['x'],o['y']),e.ocs().to_wcs(e.dxf.center))
+            scalar(o['radius'],e.dxf.radius)
+            scalar(1.,abs(e.dxf.extrusion.z))
+        elif e.dxftype()=='TEXT':
+            if e.dxf.text!=o['text']:raise ValueError('text readback')
+            point((o['x'],o['y']),e.ocs().to_wcs(e.dxf.insert))
+            scalar(o['height'],e.dxf.height)
+            scalar(0.,e.dxf.rotation)
+            if e.dxf.halign or e.dxf.valign:raise ValueError('text alignment')
 
 
 async def run(agent,mode,source='',output=''):
@@ -172,7 +205,7 @@ async def run(agent,mode,source='',output=''):
         import robust
         ans=await asyncio.to_thread(robust.solve,doc)
         text=json.dumps(ans,ensure_ascii=False,allow_nan=False)
-        if not output or len(text)<=5000:return text[:6800] if len(text)<=6800 else 'Supply a scratch output path for the full solution.'
+        if not output:return text if len(text)<=6800 else 'Supply a scratch output path for the full solution.'
         payload=text.encode()
     if not output:raise ValueError('give a destination')
     out=path(agent,output)
@@ -209,5 +242,9 @@ async def run(agent,mode,source='',output=''):
     data,digest=await issue.deliver(agent,out,payload)
     if not hasattr(agent,'generated'):agent.generated=set()
     agent.generated.add(out)
+    if mode=='optimize':
+        if json.loads(data)!=ans:raise ValueError('decision file changed')
+        checks=json.dumps({k:v for k,v in ans.items() if k not in ('values','tight')},ensure_ascii=False)
+        return f'Reopened {out}. SHA-256 {digest}. Decisions and constraints in the saved result. '+checks[:3000]
     return (f'Reopened {out} ({len(data)} bytes). SHA-256 {digest}. '+
             (checks if mode=='bundle' else 'Check physical meaning, units and quoted sources independently.'))

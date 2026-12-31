@@ -18,7 +18,7 @@ import zipfile
 from probe import directory, unambiguous
 
 
-# Coherent factors for length, mass, time, current, cost and piece count.
+# Coherent length, mass, time, current, cost, piece count and temperature differences.
 # Unlike angles or ratios, purchase quantities retain a count dimension.
 BASE = {
     '1':('1',''), '%':('0.01',''), 'ea':('1','C'), 'USD':('1','D'),
@@ -36,6 +36,25 @@ BASE = {
     'V':('1','MLL/TTTI'), 'kV':('1000','MLL/TTTI'),
     'A':('1','I'), 'mA':('.001','I'),
 }
+
+def derived():
+    ft=Fraction(BASE['ft'][0])
+    inch=Fraction(BASE['in'][0])
+    force=Fraction(BASE['lbf'][0])
+    return {
+        'lbm':('.45359237','M'), 'kip':(1000*force,'ML/TT'),
+        'psi':(force/inch**2,'M/LTT'), 'ksi':(1000*force/inch**2,'M/LTT'),
+        'psf':(force/ft**2,'M/LTT'), 'ksf':(1000*force/ft**2,'M/LTT'),
+        'in2':(inch**2,'LL'), 'mm2':('1e-6','LL'), 'acre':(43560*ft**2,'LL'),
+        'ft3':(ft**3,'LLL'), 'yd3':((3*ft)**3,'LLL'), 'acre_ft':(43560*ft**3,'LLL'),
+        'mV':('.001','MLL/TTTI'), 'kA':('1000','I'),
+        'US_gpm':(Fraction(BASE['US_gal'][0])/60,'LLL/T'),
+        'cfm':(ft**3/60,'LLL/T'), 'cfs':(ft**3,'LLL/T'),
+        'delta_K':('1','H'), 'delta_degC':('1','H'), 'delta_degF':(Fraction(5,9),'H'),
+    }
+
+
+BASE.update(derived())
 
 
 def scale(units):
@@ -190,6 +209,7 @@ HELP=('Provide one plan as JSON. Example: '+json.dumps(EXAMPLE)+
       'by lists matching key columns in order. An empty list means the grand total. '
       'Set sum to true to group repeated keys. Both sides must cover identical key sets. '
       'Use ==, <= or >=. tolerance is absolute in the given unit. Avoid formulas and cached values. '
+      'Absolute temperatures cannot be multiplied. Use delta_degC etc. only for differences. '
       'Allowed units or simple ratios such as USD/ea: '+', '.join(BASE))
 
 

@@ -22,9 +22,19 @@ def clean(x):
     return x
 
 
-def schedule(raw,rows,formats=None):
-    """Populate original columns, preserving fixed sheets and column order."""
+def schedule(raw,rows,formats=None,guide=None):
+    """Keep the original tabs and columns. A filled issue can include its own concise reading guide."""
     book=openpyxl.load_workbook(bounded_package(raw),keep_links=False)
+    if guide is not None and 'instructions' in book.sheetnames:
+        page=book['instructions']
+        if (page.max_column!=1 or page.max_row!=len(guide) or
+                any(c.data_type=='f' or c.comment or c.hyperlink for c in page['A'])):
+            raise ValueError('review format of owner instructions')
+        for i,line in enumerate(guide,1):
+            page.cell(i,1).value=line
+            page.cell(i,1).alignment=Alignment(wrap_text=True,vertical='center')
+            page.row_dimensions[i].height=40
+        page.column_dimensions['A'].width=75
     for name,records in rows.items():
         sheet=book[name]
         keys=[str(c.value) for c in sheet[1]]

@@ -1,30 +1,45 @@
 """Small explicit unit registry. Reject ambiguous units and incompatible dimensions."""
 from decimal import Decimal as D
+from fractions import Fraction as F
+from balance import scale
 
-GROUPS = [
-    {"m":"1", "mm":".001", "cm":".01", "ft":".3048", "in":".0254"},
-    {"N":"1", "kN":"1000", "lbf":"4.4482216152605", "kip":"4448.2216152605"},
-    {"Pa":"1", "kPa":"1000", "MPa":"1000000", "psi":"6894.757293168"},
-    {"W":"1", "kW":"1000", "MW":"1000000"},
-    {"Wh":"1", "kWh":"1000", "MWh":"1000000"},
-    {"V":"1", "kV":"1000", "mV":".001"},
-    {"A":"1", "mA":".001", "kA":"1000"},
-    {"m3/s":"1", "L/s":".001", "US_gpm":".0000630901964"},
-    {"s":"1", "min":"60", "h":"3600"},
-    {"kg":"1", "g":".001", "lbm":".45359237"},
-]
+# Absolute temperatures have an offset. Temperature differences live in balance.BASE.
+TEMPERATURE={"K":(F(1),F(0)),"degC":(F(1),F("273.15")),"degF":(F(5,9),F("459.67"))}
+MOMENT={"N_m":F(1),"kN_m":F(1000),"lbf_ft":scale(["lbf","ft"])[0],
+        "kip_ft":scale(["kip","ft"])[0],"kip_in":scale(["kip","in"])[0]}
+
+
+def convert(value,src,dst):
+    if not (isinstance(src,str) and isinstance(dst,str)):raise ValueError("use explicit units")
+    if src in TEMPERATURE or dst in TEMPERATURE:
+        if src not in TEMPERATURE or dst not in TEMPERATURE:raise ValueError("absolute or difference?")
+        a,b=TEMPERATURE[src]
+        c,d=TEMPERATURE[dst]
+        k=(value+b)*a
+        if k<0:raise ValueError("below absolute zero")
+        return k/c-d
+    if src in MOMENT or dst in MOMENT:
+        if src not in MOMENT or dst not in MOMENT:raise ValueError("moment units required")
+        return value*MOMENT[src]/MOMENT[dst]
+    a,d=scale([src])
+    b,e=scale([dst])
+    if d!=e:raise ValueError("incompatible dimensions")
+    return value*a/b
+
+
+def display(value):
+    return str(D(value.numerator)/D(value.denominator))
 
 
 def compare(source, source_unit, delivered, delivered_unit, tolerance, reference):
     if not isinstance(reference,str) or not reference.strip():
         raise ValueError("specify source sheet/cell and delivered field")
-    units = next((g for g in GROUPS if source_unit in g and delivered_unit in g), None)
-    if not units:
-        raise ValueError("unsupported or incompatible units")
+    if any(len(str(x))>128 for x in (source,delivered,tolerance)):raise ValueError("large number")
     a,b,t = [D(str(x)) for x in (source,delivered,tolerance)]
     if not all(x.is_finite() and (not x or abs(x.adjusted()) < 100) for x in (a,b,t)) or t < 0:
         raise ValueError("invalid quantities or tolerance")
-    expected = a * D(units[source_unit]) / D(units[delivered_unit])
-    error = b - expected
-    return {"ok":abs(error)<=t, "expected":str(expected), "delta":str(error),
+    expected = convert(F(a),source_unit,delivered_unit)
+    if delivered_unit in TEMPERATURE:convert(F(b),delivered_unit,"K")
+    error = F(b) - expected
+    return {"ok":abs(error)<=F(t), "expected":display(expected), "delta":display(error),
             "unit":delivered_unit, "reference":reference[:400]}

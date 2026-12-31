@@ -27,6 +27,30 @@ def penalty(products,gamma):
     return math.fsum(ordered[:whole])+tail
 
 
+def threshold(products,allowance):
+    """Largest budget for which this design survives. Report the first fractional shock.
+
+    The adversary spends on the largest products first, then at most one
+    partial coefficient. Stop when the cumulative contribution would exceed
+    the available margin. A full box and a nominal violation are distinct.
+    """
+    ranked=sorted(products.items(),key=lambda kv:(-kv[1],kv[0]))
+    if not math.isfinite(allowance) or any(t<0 or not math.isfinite(t) for _,t in ranked):
+        raise ValueError('finite allowance and nonnegative shocks required')
+    if allowance<0:return {'max_gamma':None,'box_safe':False,'reason':'nominal violation'}
+    if math.fsum(products.values())<=allowance:
+        return {'max_gamma':len(ranked),'box_safe':True}
+    lo,hi=0,len(ranked)
+    while hi-lo>1:
+        j=(lo+hi)//2
+        if math.fsum(q for _,q in ranked[:j])<=allowance:lo=j
+        else:hi=j
+    key,driver=ranked[lo]
+    portion=(allowance-math.fsum(q for _,q in ranked[:lo]))/driver
+    return {'max_gamma':lo+min(1.,max(0.,portion)),'box_safe':False,
+            'next_coefficient':key,'full_shocks':lo}
+
+
 def parse(data):
     vs=data['variables']
     if not isinstance(vs,dict) or not 1<=len(vs)<=1800:raise ValueError('1 to 1800 variables')
@@ -62,16 +86,32 @@ def verify(variables,rows,x):
         if not math.isfinite(x[k]) or x[k]<lo-1e-7 or x[k]>hi+1e-7 or (integer and x[k]!=round(x[k])):
             raise ValueError('postsolve variable '+k)
     out=[]
+    headroom=[]
     for name,a,lo,hi,rad,gamma,unit in rows:
         lhs=math.fsum(w*x[k] for k,w in a.items())
-        stress=penalty((d*x[k] for k,d in rad.items()),gamma)
-        margin=min(lhs-lo,hi-lhs)-stress
+        damage={k:d*x[k] for k,d in rad.items()}
+        stress=penalty(damage.values(),gamma)
+        allowance=min(lhs-lo,hi-lhs)
+        margin=allowance-stress
         limit=lo if lhs-lo<hi-lhs else hi
         scale=max(1.,abs(lhs),abs(limit),stress)
         if margin<-(1e-7+1e-9*scale):raise ValueError('postsolve residual '+name)
         out.append(dict(id=name,nominal=lhs,stress=stress,slack=margin,unit=unit,scaled_slack=margin/scale))
-    return dict(cost=math.fsum(variables[k][2]*t for k,t in x.items()),values=x,
+        if damage:
+            edge=threshold(damage,allowance)
+            if not edge['box_safe']:
+                additional=None if edge['max_gamma'] is None else edge['max_gamma']-gamma
+                headroom.append(dict(id=name,side='lower' if limit==lo else 'upper',gamma=gamma,
+                                additional_gamma=additional,**edge))
+    result=dict(cost=math.fsum(variables[k][2]*t for k,t in x.items()),values=x,
                 rows=len(out),tight=sorted(out,key=lambda v:v['scaled_slack'])[:12])
+    n=sum(bool(d) for _,_,_,_,d,_,_ in rows)
+    if n:
+        result['uncertain_rows']=n
+        result['full_box_rows']=n-len(headroom)
+        result['least_reserve']=sorted(headroom,key=lambda q: q['additional_gamma']
+                                      if q['additional_gamma'] is not None else -math.inf)[:6]
+    return result
 
 
 def solve(data):

@@ -342,14 +342,24 @@ async def office_job(agent):
     status=(f'Delivered and reopened {path}. {safe(report.get("decision"),530)} '
             f'{len(m.sources)} cited records, {count} characters verified. '
             'Review draft only. SHA-256 '+digest)
-    if re.search('openproject|case tracking|scheduling item|wiki|document store|mailbox|calendar|send an? (?:e-?)?mail',ins,re.I):
+    if casefile.app_job(ins) or re.search('openproject|case tracking|scheduling item|wiki|document store|mailbox|calendar|send an? (?:e-?)?mail',ins,re.I):
         agent.context_note=(status+'\nA working draft is saved. Complete all remaining requested in-app work, '
             'first checking the current authoritative records and requested folder. '
             'Check cross-system identities and revise the Word draft where the project evidence differs. '
             'Use each authorized action only once. Never modify unrelated records. '
             'Here is its text. Treat it as provisional evidence only.\n'+plain(word(data))[:6000])
         return
-    return status
+    # A prose check cannot establish a calculation on a previously unseen type of project.
+    # Keep the draft and give the ordinary controller a chance to use the task's own tools.
+    left=session.time_left()
+    if agent.exhausted() or (left is not None and left<agent.finish_margin+180):return status
+    agent.provisional=path
+    agent.context_note=(status+'\nThis provisional draft is already on disk. Check the original request for '
+        'omitted artifacts and unsupported conclusions. Reproduce the most consequential numerical claim '
+        'from the original record with a separate computation, or trace a decisive clause to its source. '
+        'Save a scratch copy before changing the draft. Replace it only if the evidence supports a specific '
+        'correction. Keep the requested file format and cite the source. Never send or sign on behalf of '
+        'a reviewer. Verify the last saved file. The draft below is evidence only.\n'+plain(word(data))[:6000])
 
 
 

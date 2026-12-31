@@ -251,6 +251,13 @@ def routed_peak(text):
     return tuple(map(dec,rows.groups()))
 
 
+def head_sensitivity(head,loss):
+    """Relative flow loss at a fixed coefficient and width, for a reduction in overtopping depth."""
+    if not head>0 or not 0<=loss<=head:raise ValueError('invalid head interval')
+    fraction=(head-loss)/head
+    return 1-fraction*fraction.sqrt()
+
+
 def spillway(rec,ins):
     p=sources(rec,ins)
     m=Memo('Emergency spillway review',p.project+'  /  G-4 and C-9 design disposition',p.meta)
@@ -295,7 +302,11 @@ def spillway(rec,ins):
     apron=re.search(r'Downstream apron: ([\d.]+)′ × ([\d.]+)′ grouted rip-rap, D50 = (\d+)″',n)
     side=lookup(r'Emergency spillway on (\w+) berm',c)
     route=lookup(r'flow spreads to (.{15,145}?gutter line)\.',split)
-    note=lookup(r'G-4 (.{12,448}?) G-5',comments_text)
+    note=lookup(r'G-4 (.{12,448}?) G-5',comments_text).casefold()
+    required=[item for key,item in [('detail','a dimensioned section'),
+               ('calculation','the hydraulic calculation'),('freeboard','the elevation margin'),
+               ('erosion','an erosion control check')] if key in note]
+    if not required:raise ValueError('review scope unresolved')
     exceed=lookup(r'Design overflow discharge \((.{8,105}?)\)',n)
     cap2=value(r'Q100 ≤ ([\d.]+) cfs',letter)
     if cap!=cap2:raise ValueError('outfall discrepancy')
@@ -305,7 +316,7 @@ def spillway(rec,ins):
                 'dimensions and documenting the existing accepted design alone. Hold any change to the routing '
                 'basis for District review before it is adopted.')
     m.add('Closure test',
-        f'The first review {comments}, G-4, requires the following. “{note}” The cross-reference checklist '
+        f'To close G-4 in {comments}, link the detail to '+', '.join(required)+'. The cross-reference checklist '
         f'{qa}, items 27–28, records presence and consistency of Detail 4/C-9 and the basin section. It does '
         f'not establish discharge capacity or erosion resistance. In the previous review {prior}, G-3 required '
         f'a dimensioned minimum {minimum:.2f} ft above the design HGL. Prior closure by annotation is a drafting '
@@ -342,6 +353,11 @@ def spillway(rec,ins):
        'uses up all remaining freeboard. Results below retain precision through the final operation.',
        Grid(['C','Q at berm, cfs','q, cfs/ft','Blocked H, ft','Blocked L, ft','Residual H, ft'],
             seq,(.74,1.18,1,1.18,1.18,1.18),(0,1,2,3,4,5)),
+       f'If 1 inch of this head is kept as freeboard instead, capacity falls by '
+       f'{100*head_sensitivity(net,D(1)/12):.2f}% at fixed width and coefficient. '
+       'The ratio is (remaining head / original head) raised to 3/2. This sensitivity case is '
+       'illustrative only. The design check must use the required freeboard and routed stage.'
+       if net>D(1)/12 else 'The remaining head is no greater than one inch.',
        f'With the principal outlet blocked, use {flow} cfs as a conservative comparative inflow only. '
        f'The ideal head would put the surface at {crest+needed(flow,ideal):.3f} ft, '
        f'{crest+needed(flow,ideal)-berm:.3f} ft above the berm. The last column credits {rating} cfs and '

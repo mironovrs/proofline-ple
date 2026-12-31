@@ -593,7 +593,8 @@ async def plan_revision(agent):
         for c in b.group.comments:
             if c.name!=focus or c.name not in b.accept:continue
             review=(f'First trace {c.name} from view {c.view} on {c.sheet}. '
-                    'Recheck the original concern against the corrected plot. '+c.data['review_concern']+' '+
+                    f'The {c.significance.lower()} priority item has {len(c.impacted)} connected sheets. '
+                    'Compare the final plot with the markup and its recorded technical basis. '+
                     ('Read back dependent callouts on '+revision.sequence(b.group,c.impacted)+'.'
                      if c.impacted else 'No incoming view references were found. Verify at final plot scale.'))
     if review or reasons:

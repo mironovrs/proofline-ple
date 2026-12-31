@@ -111,6 +111,9 @@ with a delivery or check a balance across exported tables. A repeated key is an 
 aggregation is explicit. First inspect headers and scales. Include nested ZIP members.
 Use absolute tolerances justified by the specified precision. Check the original assumptions
 independently. A matched total cannot establish engineering adequacy or source completeness.
+For uncertain linear limits with justified bounds, workbench optimize reports how much of
+the coefficient uncertainty can act at once before the decision fails. Test the tightest
+row again using the rounded decisions in the actual file. Do not invent tolerances.
 """)
 
     async def balance(self,reference='',plan=''):
@@ -151,9 +154,9 @@ independently. A matched total cannot establish engineering adequacy or source c
             'drawing (.dxf), bundle (.zip). Performs readback, not a check of the underlying physics.',
             ['mode'],mode={'type':'string','enum':['help','optimize','report','schedule','drawing','bundle']},
             source=string,output=string))
-        paths=[]
+        paths=[self.provisional] if getattr(self,'provisional',None) else []
         for token in re.findall(r'(?<![\w./-])(?:/(?:workspace|filesystem|app/files)/)?(?:[\w.-]+/)*'
-                                r'(?:output|submission|deliverables)/[\w./-]+\.(?:zip|ifc|docx|pdf|xlsx|py|json|dxf|csv)\b',
+                                r'(?:output|submission|deliverables)/[\w./-]+\.(?:zip|ifc|docx|pdf|xlsx|py|json|dxf|csv|tsv|md|pptx|txt)\b',
                                 self.session.instruction,re.I):
             if '..' in token.split('/'):continue
             p=posixpath.normpath(self.path(token))
@@ -180,6 +183,7 @@ independently. A matched total cannot establish engineering adequacy or source c
         self.expected=[]
         self.contract={}
         self.contract_notices=set()
+        self.unchecked_notices=set()
         self.evidence_log=[]
         self.pending_mutations=set()
         self.reviewed=False
@@ -204,8 +208,10 @@ independently. A matched total cannot establish engineering adequacy or source c
             crop={"type":"array","items":numeric},visual={"type":"boolean"}))
         self.tools.append(engine.tool("compare_units",
             "Check one source-to-output transfer. Reuse its exact reference on correction. "
-            "Supported groups: m/mm/cm/ft/in, N/kN/lbf/kip, Pa/kPa/MPa/psi, W/kW/MW, "
-            "Wh/kWh/MWh, V/kV/mV, A/mA/kA, m3/s/L/s/US_gpm, s/min/h, kg/g/lbm.",
+            "Use m mm cm ft in, m2 ft2 in2 acre, m3 ft3 yd3 acre_ft L US_gal, N kN lbf kip, "
+            "Pa kPa MPa psi psf ksi ksf, N_m kN_m lbf_ft kip_in kip_ft, W kW MW, J kJ MJ Wh kWh MWh, "
+            "V kV mV, A mA kA, m3/s L/s US_gpm cfm cfs, s min h, kg g lbm, simple ratios. "
+            "Use degC degF K for temperatures or delta_degC delta_degF delta_K for differences.",
             ["source","source_unit","delivered","delivered_unit","tolerance","reference"],
             source=numeric,source_unit=string,delivered=numeric,delivered_unit=string,
             tolerance=numeric,reference=string))
@@ -262,7 +268,8 @@ independently. A matched total cannot establish engineering adequacy or source c
             raise ValueError("provide a read-only test")
         if re.fullmatch(r'\s*(?:true|:|echo\b[^\n]*|printf\b[^\n]*|exit\s+0)\s*',command):
             raise ValueError("a literal success message cannot verify a design")
-        paths = list(dict.fromkeys(self.path(p) for p in paths))
+        paths = list(dict.fromkeys(self.path(p) if '..' in p.split('/') else
+                                   posixpath.normpath(self.path(p)) for p in paths))
         before = await self.snapshot(paths)
         errors = {p:r["issue"] for p,r in before.items() if not r["ok"]}
         if errors:
@@ -428,6 +435,14 @@ independently. A matched total cannot establish engineering adequacy or source c
             try:
                 stale = differences(self.files, await self.snapshot(list(self.files)))
                 if not stale:
+                    missing=[p for p in self.expected if p not in self.files and p not in self.unchecked_notices]
+                    if missing:
+                        self.unchecked_notices.update(missing)
+                        self.reviews+=1
+                        return ('The last independent check omitted these possible deliverables. '+
+                                ', '.join(missing)[:1250]+'. Check which are required in the original request. '
+                                'Ignore examples and optional items. Verify all required files together after '
+                                'the final edit. Preserve any valid version that is already on disk.')
                     issues=self.contract_review(self.files,True)
                     if issues:
                         self.reviews+=1
