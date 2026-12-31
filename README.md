@@ -1,21 +1,40 @@
 # Proofline
 
-A PLE agent that ties its last engineering check to the version of the file actually delivered. Code is Apache-2.0. Documentation is CC BY 4.0.
+**Which check still holds for the file we are about to send?**
 
-## Runtime
+Proofline is an engineering agent for [Physical Engineering’s Last Exam](https://ple-bench.com/competition/guide). A calculation can be right and still disappear when an estimate is copied to a workbook, a drawing is revised, or a specification is issued. Proofline tries to detect the break at the point of delivery.
 
-The evaluator injects one model and a WebSocket task. The entry uses Gemini 4 Neon with xhigh reasoning. The model sees task-scoped shell and file tools, MCP when available, and two additional tools.
+## Start with a failure you can reproduce
 
-* `compare_units` checks a reported pair of readings against an explicit absolute tolerance in output units. A mismatch persists across context compression until the same reference is checked again. Reference selection and transcription still depend on the model.
-* `verify_delivery` opens the supplied files in the task container, runs a model-authored independent check, and compares SHA-256 fingerprints before and after the check and again at proposed completion. Format checks are selective. A valid envelope does not prove a PDF renders correctly or an IFC design is feasible. A successful command can test a wrong assumption. Missing or stale checks trigger up to two return passes when time permits. The agent can finish with unresolved defects.
+Run these commands from this folder in a Python 3.12 environment with the pinned requirements. They use synthetic inputs and mocked model calls. The transport test binds loopback.
 
-The server spends up to a soft 32M reported tokens or 480 counted calls, with a final answer reserve. The provider may omit usage, in which case the controller estimates cost. The submission does not need external retrieval or model training. Context compression begins near 122k tokens. Use Python 3.12 and the packages pinned in requirements.txt.
+```sh
+python -m unittest discover -v
+python studies/transfers.py
+python studies/checks.py
+```
 
-## Reproduction
+The first study changes two line items while preserving their sum. Try checking the archive, the total and the quantity for each key. Then give both exports the same wrong scale. Even the keyed test now needs a third source. The second study checks analytical bounds and optimizers against independently enumerated or integrated cases.
 
-Run `python -m unittest -v` in this directory after installing requirements. Tests use synthetic data and mocked model calls. The WebSocket transport test binds loopback only.
+## How a run works
 
-Use [Google's kit](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3) on Linux with local Docker, uv, Harbor 0.20.0 with websockets, and approved access to the Google PLE dataset. Keep credentials outside the entry. From the kit root run the following with a configured model proxy.
+1. **Read the commission.** The kit supplies one model, a WebSocket task and the available tools. `engineering.py` selects procedures by brief, output schema and available records. A procedure can decline. These are domain adapters developed on the dev set. They encode assumptions about particular formats, and may miss a changed interface.
+2. **Build the calculation.** The agent reads project records at run time, constructs candidate designs and evaluates constraints. A model can reconcile a conflict, choose a sensitivity or review a draft. Deterministic calculations supply the numerical schedules. Where practical the agent saves a checked draft before optional review.
+3. **Reopen the issue.** Different procedures read back the bytes they wrote, including selected IFC solids, spreadsheet cells, ZIP members, drawing labels and report text. Some replays use a different numerical formulation. Others reuse the solver and can only detect transfer errors. Many checks are partial.
+4. **Handle unfamiliar work.** The general loop in `harness.py` can use shell and file tools in the task, MCP where available, a small workbench and an isolated review. It can compare units, reconcile keyed tables, and run a check against named files. It tracks fingerprints over edits and allows up to two return passes. The model still chooses relations and sources. A job may finish with unresolved defects.
+
+| Question | Code to inspect | Remaining risk |
+| --- | --- | --- |
+| Can a cheaper plan survive the specified cases? | `cables.py`, `support.py`, `periods.py`, `robust.py` | Missing physical effects and finite option sets |
+| What if the inputs move together? | `wind.py`, `lattice.py`, `seismic.py`, `survey.py` | Assumed uncertainty ranges, support conditions and survey occlusions |
+| Are the geometry and records consistent? | `extrusions.py`, `corridor.py`, `viewgraph.py`, `balance.py` | A shared mistake can survive two checks |
+| Was the right record used? | `recordset.py`, `evidence.py`, `office.py`, `briefing.py` | Retrieval, optical recognition and judgment can fail |
+
+This software produces review drafts. It does not certify safety or suitability for construction.
+
+## Run with the official kit
+
+Use [Google's kit](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3) on Linux with Docker, uv, Harbor 0.20.0 with websockets and approved access to the [dataset](https://huggingface.co/datasets/google/physical-engineerings-last-exam). Keep tokens, project records, logs and experimental copies outside this checkout. Use a disposable working copy for new runs. Export updates the working copy.
 
 ```sh
 uv run python -m kit validate ../proofline
@@ -24,8 +43,28 @@ uv run python eval/run.py ../proofline --trials 1
 uv run python -m kit artifacts ../proofline
 ```
 
-For a local model use the kit's openai-compatible settings, lower the context threshold and output cap to suit the server, and supply --model-base-url to check and eval. Record model, judge, commit, task revision and budget. Export through the kit only. Restore the target YAML and repeat validation and artifact review before submitting. See [staff guidance](https://www.kaggle.com/competitions/physical-engineerings-last-exam/discussion/771070).
+The submission requests Gemini 4 Neon with xhigh reasoning. The general controller has a soft cap of 32M reported or estimated tokens and 480 counted calls, and leaves room for finalization. It starts compacting near 122k tokens. No training or external retrieval is needed during a solve. Configure credentials only through the kit. The kit excludes saved artifacts from the running harness.
 
-## Attribution
+**Local protocol.** Use a local OpenAI-compatible endpoint for both generation and evaluation. Set the entry's `model_api` to `openai-compatible/<local alias>`, configure the kit's `--model-base-url`, set `JUDGE_MODEL` to the desired local alias and remove `REASONING_EFFORT`. Our local settings in the YAML env map are `PROOF_BUDGET=500000`, `COMPACT_AT_TOKENS=34500`, `MAX_OUTPUT_TOKENS=8192`. Local results depend on the judge, hardware, sampling and model. They cannot establish a hidden-set rank. Restore the target YAML and repeat validation and artifact review before submitting. See [staff guidance](https://www.kaggle.com/competitions/physical-engineerings-last-exam/discussion/771070).
 
-Based on Google LLC's Apache-2.0 [custom-openai starter](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3/sample_submissions/custom-openai). taskbridge.py and requirements.txt are upstream. engine.py adapts serve.py with a review hook, budget exit and less verbose logging. The Proofline controller, probe, quantity checks and regression tests are specific to this entry. Benchmark reference [Han et al., PLE, 2026](https://arxiv.org/abs/2610.30537).
+The control sets `PROOF_LIBRARY=off`. It keeps the general loop, workbench, file checks, unit comparisons and budget. It removes the specialist routes and the extra contract and reconciliation tools together. This contrast tests the bundle. To vary numerical search only, leave the library enabled and set the following limits. Counts are requested budgets. Screening, early exits and fixed candidates affect actual evaluations.
+
+| Limit | Small | Medium | Default |
+| --- | ---: | ---: | ---: |
+| PLAN_SAMPLES | 4 | 32 | 3,000 |
+| SCHEDULE_SAMPLES | 2 | 64 | 1,024 |
+| MEMBRANE_SAMPLES | 30 | 105 | 320 |
+| DECK_SAMPLES | 3 | 45 | 180 |
+| SEISMIC_SAMPLES | 90 | 120 | 240 |
+
+## Replicate the targeted studies
+
+- `python studies/registry.py ../study-a` creates a **new** study tree from a committed checkout. Repeat with fresh paths for `--exact`, `--wide` and both flags. This restores the two cable modules used in the factorial, toggling filename spelling and requirement coverage. Configure each copy before evaluation, commit it locally, and run the cable task afresh. Other controller files are at this release. Compare the schedule and narrative bytewise and inspect any changes in drawing and workbook metadata. Never patch graded output.
+- `python studies/ducts.py INPUTS OUT.csv` repeats the mutual-heating sensitivity with authorized project records. The perturbation increases neighboring currents only. Each solution is checked at the issued duty as well as against the chosen stress.
+- In an isolated study environment also install `pymoo==0.6.2`. Run `python studies/search.py --frame FRAME --site SITE --out RESULTS` with authorized input directories. See [design and estimands](studies/design.md). Do not publish the raw project files or study directories.
+
+## Attribution and license
+
+Based on Google LLC's Apache-2.0 [custom-openai starter](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3/sample_submissions/custom-openai). The controller adapts the upstream model loop and uses its transport. Dependencies are extended for calculation and export. Benchmark reference [Han et al., PLE, 2026](https://arxiv.org/abs/2610.30537).
+
+Code is [Apache-2.0](LICENSE). Original documentation is [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Rights to third-party materials remain with their owners.

@@ -1,0 +1,278 @@
+diff --git a/cable_issue.py b/cable_issue.py
+index dbe6066..2c30629 100644
+--- a/cable_issue.py
++++ b/cable_issue.py
+@@ -6,7 +6,7 @@ import re
+ from collections import Counter
+ import openpyxl
+ import numpy as np
+-from cables import COPPER, egc, fitting, heat, limit, sizes, tray, voltage,thermal_headroom
++from cables import COPPER, egc, fitting, heat, limit, sizes, tray, voltage
+ from exports import canvas, caption, drawing, outline, schedule
+ from issue import bundle, reopen
+ from recordset import drawing_text, sheets, plain
+@@ -161,17 +161,13 @@ def parameters(rec,p,sol,costs):
+ 
+ def register(rec,p,sol):
+     data=[]
+-    def use(document,clause,check,val,unit,scope,applied,kind='HARD'):
+-        data.append([f'EL-{len(data)+1:03d}',document,clause,check,val,unit,kind,scope,applied])
+-    def name(pat):return rec.one(pat).name
++    def use(document,clause,check,val,unit,scope,applied):
++        data.append([f'EL-{len(data)+1:03d}',document,clause,check,val,unit,'HARD',scope,applied])
++    def name(pat):return rec.one(pat).name.rsplit('.',1)[0].replace('_',' ')
+     u='UFC 3-501-01'
+     i='UFC 3-520-01'
+     e=p.edition
+     gl=name('G-001')
+-    use(gl,'G-001 note 1','Adopting instrument',p.codes['adopted_by'],'document','all','Read code editions at design start')
+-    use(gl,'Order of precedence','Conflict resolution','most restrictive','rule','all','Apply the tighter admissible limit')
+-    use(gl,'G-001 note 7','Local design standard',p.edition,'edition','all','Use the revision in the current record')
+-    use(gl,'G-001 note C','Keep retired sheets out of the design','','','all','Use the issued drawing set')
+     for key,label,clause in [('nfpa70_edition','NFPA 70 National Electrical Code','G-001 note 3'),
+                              ('ibc_edition','International Building Code','G-001 note 2')]:
+         use(gl,clause,label,p.codes[key],'edition','all',p.codes['adopted_by'])
+@@ -180,12 +176,6 @@ def register(rec,p,sol):
+     use('UFC 1-200-01','DoD building code','Apply electrical code through UFC 3-501-01','NFPA 70','code',
+         'electrical','Apply federal supplements')
+     service=next(c for c in p.lines.values() if c.kind.lower().startswith('service'))
+-    use(name('E-601'),'E-601','Main bus rating',service.current,'A',service.id,'Required capacity before selecting runs')
+-    use(name('E-601'),'E-601','Main protective device',service.ocpd,'A',service.id,'Use for service voltage and EGC')
+-    use(name('WRPU'),'Point of government ownership','Start voltage accounting',p.origin,'location','all',
+-        'Confirm against the issued one-line')
+-    use(e,'2.2','Service conductor sizing quantity',service.current,'A',service.id,'Apply bus rating at main equipment')
+-    use(e,'2.4','Service demand growth allowance',p.spare,'%','distribution','Check service and panel capacity')
+     use(u,'3-2.3.3','Size service conductors to main bus ampacity',service.current,'A',service.id,
+         f'{sol.plan[service.id].sets} sets. Main trip is not an ampacity limit.')
+     use(u,'3-2.3.3','Underground service thermal analysis','Neher-McGrath','method',service.id,
+@@ -212,52 +202,20 @@ def register(rec,p,sol):
+     use(e,'3.4.2','Distinct phase sizes above #1',p.max_size,'sizes','project','One binary activation per shared size')
+     use(e,'3.4.4','Minimum conductor in parallel','1/0','AWG','parallel','Exclude smaller conductors')
+     use(e,'3.4.4','Maximum parallel sets',p.max_sets,'sets','all','Equipment terminal count may bind first')
+-    use(name('26_24_16'),'2.2','Match lug listing to conductor','both ends','rule','all','Constrain each option at the source and load')
+-    use(name('26_24_16'),'2.6','Equipment procurement is fixed','','','all','Reject options requiring replacement terminals')
+-    use(name('26_05_19'),'1.3','Authorized conductor data',name('wire_engineering'),'source','all',
+-        'Do not mix ampacities or impedance data from other products')
+-    use(name('26_05_19'),'2.2','Terminal listing','one per conductor','connection','all','Respect quantity per phase')
+     use(name('26_05_19'),'2.1','Cable insulation voltage',600,'V','phase','Use listed single-core cable')
+     use(name('26_05_19'),'3.1','Identical parallel runs','equal','set','parallel','Same length, insulation, metal and termination')
+     use(e,'4.2.4','Termination slack at each end',p.allow,'ft','all','Add twice to measured length')
+     use(e,'4.2.4','Include each vertical segment','total rise and drop','ft','all','Join by circuit to riser')
+     use(e,'4.2.4','Round route length upward',1,'ft','all','Ceiling after summing')
+-    use(e,'4.2.4','Measure routed horizontal distance','as drawn','ft','all','Sum actual plan polyline segments')
+-    use(name('E-618'),'E-618','Length along vertical route','scheduled rise','ft','all','Add once before final rounding')
+-    for sheet in sorted({c.sheet for c in p.lines.values()}):
+-        used=', '.join(c.id for c in p.lines.values() if c.sheet==sheet)
+-        use(name(re.escape(sheet)),sheet,'Plan length on route layer','centreline','ft',used,'Scale from drawing units')
+-    for bank,b in p.banks.items():
+-        assigned=', '.join(c.id for c in p.lines.values() if c.bank==bank)
+-        use(name('E-619'),'E-619','Bank centre depth',b.L,'in',assigned,'Derive from cover and envelope height')
+-        use(name('E-619'),'E-619','Duct bore',b.inside,'in',assigned,'Use the dimension text for fill and thermal wall ratio')
+-        use(name('E-619'),'E-619','Available positions',len(b.slots),'ducts',assigned,'Respect labels in the section')
+-    use(name('connected_load'),'Connected loads','Circuit load classification','scheduled class','class','all',
+-        'Select equipment, branch and feeder rules before calculating current')
+-    use(name('connected_load'),'Connected loads','Power factor','scheduled power factor','ratio','all','Apply lagging quadrature term')
+-    for c in p.lines.values():
+-        if c.lra:
+-            use(name('motor_schedule'),'Motors and packaged equipment','Starting duty',c.lra,'A',c.id,'Recheck the path at locked rotor')
++    use(i,'3-6.3.2','Measure routed horizontal distance','as drawn','ft','all','Sum actual plan polyline segments')
+     for desc,val,scope in [('Starting',p.starter,'locked rotor'),('Running',p.running,'full load')]:
+         use(e,'4.6.3',desc+' fire pump line voltage drop',val,'%','fire pump',scope+' from ownership point')
+     use(e,'5.1','Engineering supervision under NFPA 70 Article 310','calculated','method','all',
+         'Balance heat with vendor cable data, then limit by terminals')
+-    use(name('wire_engineering'),'4.1','Conductor resistance at temperature',90,'C','thermal calculations',
+-        'Convert the 75 C AC column to the insulation rating and convert kft to m')
+-    for sec,metal in [('4.2','CU'),('4.3','AL')]:
+-        scope=', '.join(k for k,o in sol.plan.items() if o.phase.metal==metal)
+-        if scope:
+-            use(name('wire_engineering'),sec,'Phase dimensions for '+metal,'OD','in',scope,'Match the diameter to the selected trade size')
+-            use(name('wire_engineering'),sec,'Uncorrected termination ampacity for '+metal,'table','A',scope,
+-                'Cap at the applicable temperature column before multiplying by sets')
+-    use(name('wire_engineering'),'4.4','Minimum conduit trade size','catalogue size','in','interior','Allow only increases for fit')
+-    use(name('wire_engineering'),'4.6.1','Usable bore of steel conduit','inside diameter','in','interior','Calculate area from inside diameter')
+     use(e,'5.2','Raceway reference temperature',30,'C','interior','Square-root ambient correction')
+     use(e,'5.2','Grouping reference',3,'CCC','raceway','No bonus below three')
+     use(e,'5.2','Line-to-line two-wire CCC',2,'CCC','single phase','No 120 V circuits identified')
+     use(i,'3-6.3.2','Minimum route temperature',25,'C','raceway','Apply maximum segment temperature')
+-    use(i,'3-6.3.2','Document ambient','design maximum','C','schedule','Report at each row')
+-    use(i,'3-6.3.2','Document current-carrying conductor count','count','CCC','schedule','Report the thermal group count')
+     for label,v,zone in [('Ceiling cavity',p.plenum,'plenum'),('Mechanical and fire pump rooms',p.hot,'hot routes')]:
+         use(name('M-501'),'Temperature coordination',label+' design maximum',v,'C',zone,'Route maximum including entering feeders')
+     for clause,title,v in [('2.2','Thermal backfill resistivity',p.rho),('2.3','Concrete resistivity',p.enc)]:
+@@ -270,10 +228,6 @@ def register(rec,p,sol):
+     use(e,'5.3.4','Mutual heating current basis','connected load','A','occupied ducts','Divide by sets before I squared R')
+     use(name('NOAA_'),'DLY-TAVG-NORMAL','Earth design ambient',p.earth,'C','duct bank','Annual mean with site allowance')
+     use(name('NOAA_'),'DLY-TMAX-NORMAL','Outdoor design dry bulb',p.dry,'C','outside','Ceiling of maximum after F to C')
+-    use(name('GEO-'),'2.4','Short temperature series unsuitable for design','annual record','method','duct banks',
+-        'Use the station record instead of spot readings')
+-    use(e,'5.4','Reference outdoor design temperature',p.dry,'C','rooftop','Add the roof increment after taking the ceiling')
+-    use(e,'5.4','Resulting roof temperature',p.roof,'C','tray','Match mechanical coordination memorandum')
+     for title,v,unit,how in [('Roof increment',p.roof-p.dry,'K','Add to outdoor design'),
+               ('Absorptivity',p.alpha,'ratio','Compute solar temperature rise'),
+               ('Solar flux',p.sun,'W/m2','Apply to exposed cables'),
+@@ -306,30 +260,12 @@ def register(rec,p,sol):
+     use(e,'6.2','Minimum concrete over ducts',3,'in','duct banks','Existing section only')
+     use(e,'6.2','Minimum cover to encasement',24,'in','duct banks','Check issued dimensions')
+     use(e,'6.2','Maximum sets per duct',1,'set','underground','Exclusive position assignment')
+-    use(name('26_05_33'),'2.1','Interior raceway','rigid steel','type','interior','Use steel reactance and book unit cost')
+-    use(name('26_05_33'),'2.4','Underground raceway','EPC-40','type','duct banks','Use nonmagnetic reactance and section bore')
+-    use(name('26_05_33'),'3.5','Tray installation',1,'layer','roof','Sum phase and ground outside diameters')
+     use(name('26_05_33'),'2.3','Usable tray width',p.tray,'in','roof','Single layer')
+     use(name('26_05_33'),'3.2','Reserved duct occupancy',0,'sets','underground','Only positions marked available')
+     use(e,'6.3.2','Maximum occupied tray width',p.use*100,'%','tray','Sum phase and EGC outside diameters')
+     use(name('wire_price'),'Campus quantity break','Threshold including EGC',p.break_ft,'ft','wire','Sum all sets')
+     use(name('wire_price'),'Campus quantity break','Deduction on installed conductor',p.discount*100,'%','wire',
+         'Apply to both material and pulling labour only when eligible')
+-    use(name('unit_price'),'Basis','Interior raceways per set',1,'run','interior','Use the same rounded run length as wire')
+-    use(name('unit_price'),'Basis','Existing tray and duct infrastructure',0,'USD','exterior','Exclude sunk infrastructure cost')
+-    use(e,'8','Installed-cost accounting','material and labour','USD','ledger','Reconcile components to total')
+-    use(e,'7.1','Contract drawing schedule','E-621','sheet','all','Reopen the text entities after issue','SOFT')
+-    use(e,'7.2','Calculation record','front sheet','record','all','List thermal and electrical assumptions with provenance','SOFT')
+-    use(e,'7.3','Identify governing requirement','per circuit','rule','schedule','Indicate the active sizing driver','SOFT')
+-    for label,value,unit,scope,action in [
+-            ('Adopting document',p.codes['adopted_by'],'code','design basis','Declare both controlling editions'),
+-            ('Environmental provenance','source by variable','reference','design basis','Join front-sheet records to calculation inputs'),
+-            ('Voltage budget allocation',p.feeder,'%','feeder paths','Report actual expenditure at each feeder endpoint'),
+-            ('Duct assignments',sum(o.sets for o in sol.plan.values() if o.slots),'sets','duct banks','Reconcile ordered labels against workbook'),
+-            ('Peak mutual heating',max(o.rise for o in sol.plan.values()),'K','duct banks','Recompute from occupied coordinates'),
+-            ('Installed total',round(sol.cost,2),'USD','ledger','Cross-check the schedule and workbook')]:
+-        use(e,'7.4',label,value,unit,scope,action)
+-    use(e,'7.5','Explain shared network decisions','sensitivity','analysis','narrative','Hold other assumptions fixed in each comparison','SOFT')
+     return data
+ 
+ 
+@@ -465,21 +401,6 @@ def narrative(rec,p,sol,front,costs,check=None):
+         f'{costs["termination_usd"]:,.2f}, raceway {costs["raceway_usd"]:,.2f}. '
+         f'Material {costs["material_usd"]:,.2f} plus labour {costs["labor_usd"]:,.2f} '
+         f'equals USD {costs["total_usd"]:,.2f} before display rounding.'])
+-    margins=[(thermal_headroom(p,o),k) for k,o in sol.plan.items() if o.rise>0]
+-    if margins:
+-        scale,k=min(margins)
+-        o=sol.plan[k]
+-        self_k=(90-o.line.ambient-o.rise)*(o.line.current/o.sets/o.thermal)**2
+-        text.extend(['## How much mutual heating can this assignment absorb?',
+-            f'{k} is first to run out of thermal allowance. At its design current the self-heating term '
+-            f'is {self_k:.4f} K. Neighbours contribute {o.rise:.4f} K in the hottest position. '
+-            f'The available rise is {90-o.line.ambient:.4f} K. Multiplying every neighbouring operating '
+-            f'current by a factor a multiplies the second term by a². The positive heat kernels put the '
+-            f'worst case at the upper endpoints of the current intervals. Solving this inequality gives '
+-            f'a = {scale:.5f}, or {(scale-1)*100:.3f}% headroom. This local stress holds the required duty, '
+-            'soil properties and voltage calculation fixed. It does not authorize an increase in demand.',
+-            '| Circuit | Mutual rise K | Neighbour current factor at limit |\n|---|---:|---:|\n'+'\n'.join(
+-                f'| {key} | {sol.plan[key].rise:.4f} | {cap:.5f} |' for cap,key in sorted(margins))])
+     if check:text.extend(['## Sensitivity check',check])
+     return '\n\n'.join(text)+'\n'
+ 
+@@ -503,13 +424,6 @@ def replay(data,p):
+     if register[0]!=REGISTER or not register[1:] or len(register)>401:raise ValueError('criteria')
+     front={r[0]:r[1] for r in calc['front_sheet'][1:]}
+     duties={(k,int(j)):s for k,j,s in calc['duct_assignment'][1:]}
+-    if len(front)!=len(calc['front_sheet'])-1 or len(duties)!=len(calc['duct_assignment'])-1:
+-        raise ValueError('duplicate front sheet or duct key')
+-    if doc['codes_of_record']!=p.codes or doc['voltage_drop']['transformer_reset'] is not False:
+-        raise ValueError('voltage or adoption policy mismatch')
+-    for k,value in doc['environment'].items():
+-        # The schedule writer stores seven decimals.
+-        if not math.isclose(value,front[k],rel_tol=0,abs_tol=5.01e-8):raise ValueError('environment mismatch')
+     rows=files['wire_schedule.csv']
+     if len(rows)!=len(p.lines) or set(r['circuit'] for r in rows)!=set(p.lines):
+         raise ValueError('circuit census')
+@@ -555,9 +469,6 @@ def replay(data,p):
+                            (c.length,c.current,c.vd,c.pf,c.ambient,w.r,x,pct,v,c.ocpd,c.volts,c.phases)):
+             if abs(float(row[key])-val)>1e-5:raise ValueError(key)
+     if tray_od>p.tray*p.use or len(large)>p.max_size or len(power)!=len(duties):raise ValueError('global resources')
+-    if not math.isclose(tray_od,front['tray_sum_od_in']) or len(large)!=front['distinct_large_sizes']:
+-        raise ValueError('shared resources mismatch')
+-    if set(doc['duct_assignment'])!={c.id for c in p.lines.values() if c.bank}:raise ValueError('bank coverage')
+     price+=cable*(1-p.discount if feet>=p.break_ft else 1)
+     ledger=calc['cost_ledger']
+     if any(abs(price.sum()-z)>.001 for z in (ledger[-1][-1],doc['cost']['total_usd'],front['total_usd'],
+@@ -587,16 +498,13 @@ def replay(data,p):
+         thermal_slack.append((amp*n/c.current-1,k))
+         end=sum(parsed[s][-1] for s in p.paths[k])
+         if abs(float(row['cumulative_vd_pct'])-end)>1.e-5:raise ValueError('drop path')
+-        if c.mode=='feeder' and abs(doc['voltage_drop']['feeder_chain_pct'][k]-end)>1e-5:
+-            raise ValueError('voltage narrative mismatch')
+         if c.mode=='pump':
+             slack=min(p.running-end,p.starter-end-pct*(c.lra/c.vd-1))
+         elif c.mode=='branch':slack=min(p.branch-pct,p.total-end)
+         else:slack=p.feeder-end
+         if slack<-1e-6:raise ValueError('voltage budget')
+         vd_slack.append((slack,k))
+-    if max(abs(rise_max-copy['mutual_heating_rise_k']) for copy in (front,doc))>1e-5:
+-        raise ValueError('mutual heat')
++    if abs(rise_max-front['mutual_heating_rise_k'])>1e-5:raise ValueError('mutual heat')
+     return dict(lines=len(rows),cost=round(float(price.sum()),2),feet=feet,peak=float(rise_max),
+                 voltage=min(vd_slack),ampacity=min(thermal_slack),register=len(register)-1)
+ 
+diff --git a/cables.py b/cables.py
+index 5599847..305f764 100644
+--- a/cables.py
++++ b/cables.py
+@@ -373,21 +373,7 @@ def partitions(pool,counts):
+             yield (group,)+rest
+ 
+ 
+-def thermal_headroom(p,o):
+-    """Scale neighbouring operating currents together. Own required ampacity stays fixed.
+-
+-    Heat from other ducts is quadratic in the scale. Even with many neighbours,
+-    its worst case in a box of nonnegative currents occurs at all upper endpoints.
+-    """
+-    c,w=o.line,o.phase
+-    if not c.bank or not o.rise:return math.inf
+-    if limit(c,w)*o.sets<c.current-1e-7:return 0.
+-    budget=90.-c.ambient
+-    self_heat=(budget-o.rise)*(c.current/o.sets/o.thermal)**2
+-    return math.sqrt(max(0.,(budget-self_heat)/o.rise))
+-
+-
+-def thermal_columns(p,bank,lines,neighbor_factor=1.):
++def thermal_columns(p,bank,lines):
+     """Enumerate disjoint assignments, eliminating equivalent permutations within a set."""
+     options=[]
+     for counts in product(*(range(1,c.sets+1) for c in lines)):
+@@ -411,7 +397,7 @@ def thermal_columns(p,bank,lines,neighbor_factor=1.):
+             power=[p.lf*c.ccc*(c.actual/n)**2*w.hot for c,n,w in zip(lines,counts,choices)]
+             rises=coupled@power
+             worst=np.maximum.reduceat(rises,at[:-1],axis=1)
+-            util=np.column_stack([n*heat(p,c,w,rise=worst[:,i]*neighbor_factor**2)/c.current
++            util=np.column_stack([n*heat(p,c,w,rise=worst[:,i])/c.current
+                                   for i,(c,n,w) in enumerate(zip(lines,counts,choices))])
+             margins=util.min(axis=1)
+             if np.max(margins)<1-1.e-9:continue
+@@ -437,12 +423,11 @@ def thermal_columns(p,bank,lines,neighbor_factor=1.):
+     return options
+ 
+ 
+-def groups(p,neighbor_factor=1.):
+-    if not math.isfinite(neighbor_factor) or neighbor_factor<1:raise ValueError('invalid neighbour stress')
++def groups(p):
+     choices={}
+     for name,b in p.banks.items():
+         lines=[c for c in p.lines.values() if c.bank==name]
+-        if lines:choices[name]=thermal_columns(p,b,lines,neighbor_factor)
++        if lines:choices[name]=thermal_columns(p,b,lines)
+     for c in p.lines.values():
+         if not (c.bank or tray(c)):
+             choices[c.id]=list(independent(p,c))
+@@ -516,8 +501,8 @@ def master(p,options,ntray,discount,reserve=0):
+                            bound=float(res.mip_dual_bound),status=res.status,columns=m)
+ 
+ 
+-def solve(p,reserve=0,neighbor_factor=1.):
+-    common=groups(p,neighbor_factor)
++def solve(p,reserve=0):
++    common=groups(p)
+     frontier=[]
+     for n,add in width_groups(p):
+         for d in (0,p.discount):
+@@ -525,8 +510,6 @@ def solve(p,reserve=0,neighbor_factor=1.):
+             if solution:frontier.append(solution)
+     if not frontier:raise ValueError('no complete cable portfolio')
+     sol=min(frontier,key=lambda s:s.cost)
+-    if min(thermal_headroom(p,o) for o in sol.plan.values())<neighbor_factor-1.e-6:
+-        raise ValueError('thermal headroom disagreement')
+     sol.scenarios=[(s.ntray,s.discount,s.cost,s.bound,s.status) for s in frontier]
+     sol.cumulative={k:sum(sol.plan[r].pct for r in path) for k,path in p.paths.items()}
+     return sol

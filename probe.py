@@ -2,8 +2,10 @@
 import ast
 import csv
 import hashlib
+import io
 import json
 import math
+import re
 from pathlib import Path
 import stat
 import sys
@@ -20,6 +22,111 @@ def finite(value):
     if isinstance(value, list):
         for v in value:
             finite(v)
+
+
+def unambiguous(pairs):
+    out={}
+    for k,v in pairs:
+        if k in out:raise ValueError('duplicate JSON key '+k[:90])
+        out[k]=v
+    return out
+
+
+def directory(z,cap):
+    entries=[q for q in z.infolist() if not q.is_dir()]
+    if not entries or len(entries)>8192 or sum(q.file_size for q in entries)>cap:
+        raise ValueError('empty or oversized container')
+    names=set()
+    for q in entries:
+        parts=q.filename.split('/')
+        if (any(x in ('','..','.') for x in parts) or '\\' in q.filename
+                or ':' in parts[0] or stat.S_ISLNK(q.external_attr>>16)
+                or q.filename.casefold() in names):
+            raise ValueError('ambiguous path, duplicate or symlink: '+q.filename[:100])
+        names.add(q.filename.casefold())
+    return entries
+
+
+def text_summary(ext,text,level):
+    if not text.strip():raise ValueError('whitespace only')
+    if ext=='.py':
+        ast.parse(text)
+        return 'syntax'
+    if ext=='.json':
+        obj=json.loads(text,object_pairs_hook=unambiguous if level>=3 else dict)
+        if level>=3:finite(obj)
+        return type(obj).__name__+(f'[{len(obj)}]' if isinstance(obj,(dict,list)) else '')
+    if ext in ('.csv','.tsv'):
+        delim=',' if ext=='.csv' else '\t'
+        rows=csv.reader(io.StringIO(text,newline=''),delimiter=delim,strict=True)
+        header=next(rows)
+        count=0
+        for row in rows:
+            if not row:continue
+            count+=1
+            if level>=3 and len(row)!=len(header):
+                raise ValueError(f'ragged row {rows.line_num}')
+            if level>=3 and any(x.strip().lower() in {'nan','inf','-inf','+inf','#ref!','#div/0!','#num!'} for x in row):
+                raise ValueError(f'check numeric values in row {rows.line_num}')
+        return f'{count} data rows, {len(header)} columns'
+    return f'{len(text)} chars'
+
+
+def office_summary(z,ext,level):
+    main={'.xlsx':'xl/workbook.xml','.docx':'word/document.xml','.pptx':'ppt/presentation.xml'}[ext]
+    directory(z,128*1024**2)
+    if z.testzip():raise ValueError('OOXML CRC mismatch')
+    def tree(name):
+        blob=z.read(name)
+        if b'<!DOCTYPE' in blob or b'<!ENTITY' in blob:raise ValueError('unexpected XML declaration')
+        return ET.fromstring(blob)
+    tree('[Content_Types].xml')
+    root=tree(main)
+    if level>=3 and ext=='.xlsx':
+        tabs=[node.get('name','') for node in root.iter() if node.tag.endswith('}sheet')]
+        for name in z.namelist():
+            if re.fullmatch(r'xl/worksheets/[^/]+\.xml',name):
+                for cell in tree(name).iter():
+                    if cell.tag.endswith('}c') and cell.get('t')=='e':
+                        raise ValueError(f"{name} error cell {cell.get('r')}")
+        return 'Sheets '+' / '.join(tabs)[:160]
+    if ext=='.docx':
+        size=sum(len(n.text or '') for n in root.iter() if n.tag.endswith('}t'))
+        return f'Word body {size} chars'
+    return 'OOXML container'
+
+
+def check_member(name,data,level):
+    ext=Path(name).suffix.lower()
+    if ext in ('.json','.csv','.tsv','.md','.txt','.py'):
+        return text_summary(ext,data.decode('utf-8-sig'),level)
+    if ext in ('.xlsx','.pptx','.docx'):
+        with zipfile.ZipFile(io.BytesIO(data)) as book:return office_summary(book,ext,level)
+    if ext=='.ifc' and (b'ISO-10303-21;' not in data[:4096] or b'END-ISO-10303-21;' not in data[-4096:]):
+        raise ValueError('incomplete STEP envelope')
+    if ext=='.pdf' and (not data.startswith(b'%PDF-') or b'%%EOF' not in data[-2048:]):
+        raise ValueError('incomplete PDF envelope')
+    if ext=='.dxf' and not data.startswith(b'AutoCAD Binary DXF') and not re.search(rb'\bEOF\s*$',data[-256:]):
+        raise ValueError('DXF missing EOF')
+    return f'{len(data)} B'
+
+
+def package(z,level):
+    entries=directory(z,256*1024**2)
+    notes=[]
+    for q in entries:
+        try:
+            if q.file_size>16*1024**2 or level<3:
+                # Verify CRC without allocating the whole file.
+                with z.open(q) as f:
+                    while f.read(1024**2):pass
+                summary='CRC only'
+            else:
+                summary=check_member(q.filename,z.read(q),level)
+            notes.append(q.filename+' '+summary)
+        except Exception as exc:
+            raise ValueError(q.filename[:80]+': '+str(exc)[:108]) from exc
+    return f'{len(entries)} files. '+', '.join(notes)[:560]
 
 
 def inspect(path, level=4):
@@ -44,35 +151,9 @@ def inspect(path, level=4):
         ext = p.suffix.lower()
         note = "bytes only"
         if ext == ".zip":
-            with zipfile.ZipFile(p) as z:
-                entries = [item for item in z.infolist() if not item.is_dir()]
-                if not entries or sum(item.file_size for item in entries) > 256 * 1024**2:
-                    raise ValueError("archive empty or too large to inspect")
-                names = [item.filename for item in entries]
-                if len(names) != len(set(names)) or any(
-                        name.startswith("/") or ".." in name.split("/") or "\\" in name
-                        for name in names):
-                    raise ValueError("check archive paths or duplicate names")
-                if z.testzip():
-                    raise ValueError("CRC mismatch")
-                note = f"{len(names)} files. Check requested paths against {names[:12]}"[:600]
+            with zipfile.ZipFile(p) as z:note=package(z,level)
         elif ext in (".xlsx", ".docx", ".pptx"):
-            main = {".xlsx": "xl/workbook.xml", ".docx": "word/document.xml",
-                    ".pptx": "ppt/presentation.xml"}[ext]
-            with zipfile.ZipFile(p) as z:
-                if sum(i.file_size for i in z.infolist()) > 128 * 1024**2:
-                    raise ValueError("archive exceeds review limit")
-                if z.testzip():
-                    raise ValueError("CRC mismatch")
-                ET.fromstring(z.read("[Content_Types].xml"))
-                ET.fromstring(z.read(main))
-                note = "OOXML container"
-                if level >= 3 and ext == ".xlsx":
-                    for name in z.namelist():
-                        if name.startswith("xl/worksheets/") and name.endswith(".xml"):
-                            for cell in ET.fromstring(z.read(name)).iter():
-                                if cell.tag.split('}')[-1] == "c" and cell.get("t") == "e":
-                                    raise ValueError(f"{name} error cell {cell.get('r')}")
+            with zipfile.ZipFile(p) as z:note=office_summary(z,ext,level)
         elif ext == ".pdf":
             with p.open("rb") as f:
                 if not f.read(8).startswith(b"%PDF-"):
@@ -91,32 +172,13 @@ def inspect(path, level=4):
             note = "STEP envelope only, verify geometry separately"
         elif ext in (".py", ".json", ".csv", ".tsv", ".md", ".txt") and info.st_size < 16 * 1024**2:
             text = p.read_text(encoding="utf-8-sig")
-            if not text.strip():
-                raise ValueError("whitespace only")
-            note = "text"
-            if ext == ".py":
-                ast.parse(text)
-                note = "syntax"
-            elif ext == ".json":
-                obj = json.loads(text)
-                if level >= 3:
-                    finite(obj)
-                note = "JSON parsed"
-            elif ext in (".csv", ".tsv"):
-                rows = csv.reader(text.splitlines(keepends=True),
-                                  delimiter="," if ext == ".csv" else "\t", strict=True)
-                header = next(rows)
-                count = 0
-                for row in rows:
-                    if not row:
-                        continue
-                    count += 1
-                    if level >= 3 and len(row) != len(header):
-                        raise ValueError(f"ragged row {rows.line_num}")
-                    if level >= 3 and any(x.strip().lower() in {"nan","inf","-inf","+inf","#ref!","#div/0!"} for x in row):
-                        raise ValueError(f"check numeric values in row {rows.line_num}")
-                note = f"{count} data rows"
-        return dict(ok=True, sha=digest, check=note, size=info.st_size)
+            note=text_summary(ext,text,level)
+        result=dict(ok=True, sha=digest, check=note, size=info.st_size)
+        contract=globals().get('CHECKLIST',{}).get(str(path))
+        if contract:
+            try:result['contract_review']=globals()['review_contract'](path,contract)
+            except Exception:result['contract_review']=['Check the requested labels manually.']
+        return result
     except Exception as exc:
         return dict(ok=False, issue=f"{type(exc).__name__} {str(exc)[:155]}")
 

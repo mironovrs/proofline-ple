@@ -853,7 +853,9 @@ class Agent:
                 minutes=int(left / 60) if left else "unlimited",
             ),
         },
-        {"role": "user", "content": self.session.instruction},
+        {"role": "user", "content": self.session.instruction+(
+            "\n\nWork in progress, to verify against that request\n"+self.context_note
+            if getattr(self,"context_note","") else "")},
     ]
     # head: the text of an answer cut off at the output limit
     nudges, head = 0, ""

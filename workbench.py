@@ -1,0 +1,213 @@
+"""Runtime adapters for unfamiliar projects.
+
+The model can author declarative input with ordinary file tools, including
+through a program in the task environment. Only limited JSON data cross into
+these readers. No source from the project or the model executes here.
+"""
+import asyncio
+import io
+import json
+import math
+import posixpath
+from pathlib import PurePosixPath
+import re
+import shlex
+
+import probe
+import recordset as rs
+import issue
+import office
+
+
+HELP={
+    'optimize': 'Minimize cost. JSON variables maps names to {min(default 0),max,cost,integer(default true)}. '
+      'Use nonnegative variables. rows is a list of {id,a:{variable:coefficient},min and/or max,unit}. '
+      'Optional radius:{variable:absolute coefficient tolerance}, gamma: total number of simultaneous '
+      'worst variations per row, fractions allowed. Set gamma=0 for nominal. Check active physical constraints independently.',
+    'report': 'DOCX or PDF. JSON title, subject, optional header:{To,From,Date}, '
+      'sections:[{heading,paragraphs:[string],optional table:{columns:[string],rows:[[value]]}}]. '
+      'Optional DOCX template path and fields mapping numeric paragraph index strings to replacements. '
+      'PDF gets one page per section with simple Latin text. Cite your evidence inline.',
+    'schedule': 'XLSX. JSON sheets maps sheet name to rows including the first header row. Every row is an array, '
+      'all rows on one tab equally wide. Values only, numeric cells remain numbers. Optional template path to fill '
+      'existing tables with the same headers. Use task Python for formulas or unusual layouts.',
+    'drawing': 'DXF. JSON units one of mm,cm,m,in,ft. layers maps names to colour indices, '
+      'entities is a list. Each entity has layer and type. For TEXT add x,y,height,text. For CIRCLE add x,y,radius. '
+      'For LINE or LWPOLYLINE add points:[[x,y],...] and for LWPOLYLINE optional closed:true.',
+    'bundle': 'ZIP. JSON members maps requested archive names to paths of files you generated in the task. '
+      'Include only the named project deliverables. Does not flatten folders. Reads and checks member formats.'
+}
+
+
+def path(agent,value):
+    if not isinstance(value,str) or not value.strip() or '\x00' in value or '..' in PurePosixPath(value).parts:
+        raise ValueError('path in the task workspace required')
+    p='/'+posixpath.normpath(agent.path(value)).lstrip('/')
+    wd=agent.session.workdir
+    roots=['/filesystem','/app/files','/workspace','/tmp']
+    if wd and wd!='/' and wd.startswith('/'):roots.append(wd.rstrip('/'))
+    if not any(p.startswith(k+'/') for k in roots):raise ValueError('outside task work area')
+    return p
+
+
+def report(out,doc,template=None):
+    sections=doc['sections']
+    if not 1<=len(sections)<=80:raise ValueError('report section count')
+    m=office.Memo(doc['title'],doc.get('subject',''))
+    m.meta=list(doc.get('header',{}).items())
+    m.decision=doc.get('decision','')
+    m.purpose=doc.get('purpose','')
+    m.authority=doc.get('basis','')
+    for s in sections:
+        ps=s.get('paragraphs',[])
+        if not isinstance(ps,list) or not all(isinstance(t,str) for t in ps):raise ValueError('paragraphs')
+        parts=[t for t in ps if t.strip()]
+        if 'table' in s:
+            t=s['table']
+            if not 1<=len(t['rows'])<=600 or not 1<=len(t['columns'])<=10:raise ValueError('table size')
+            parts.append(office.Grid(t['columns'],t['rows'],t.get('widths',()),tuple(t.get('numeric',()))))
+        m.add(s['heading'],*parts)
+    if out.endswith('.docx'):
+        return office.render(m,template,doc.get('fields',{}))
+    if template or not out.endswith('.pdf'):raise ValueError('expected .docx or .pdf')
+    import calcbook
+    pages=calcbook.Pages(m.title,m.subject or m.title,'CALCULATION NOTE')
+    for heading,parts in m.sections:
+        pages.page_start(heading,m.title)
+        for t in parts:
+            if isinstance(t,office.Grid):pages.table(t.columns,t.rows,t.widths,t.numeric)
+            else:
+                if any(calcbook.ascii_text(x)=='?' for x in t if ord(x)>127):
+                    raise ValueError('unsupported symbol on PDF page, use plain text')
+                pages.note(t)
+    return pages.close()
+
+
+def schedule(out,doc,template=None):
+    from exports import schedule as fill, clean
+    if not out.endswith('.xlsx'):raise ValueError('expected .xlsx')
+    data=doc['sheets']
+    if not 1<=len(data)<=40:raise ValueError('sheet count')
+    total=0
+    for name,rows in data.items():
+        w=len(rows[0])
+        if not (1<=w<=160 and 2<=len(rows)<=16000) or any(len(r)!=w for r in rows):
+            raise ValueError('row width or count '+name)
+        if not all(isinstance(x,str) and x.strip() for x in rows[0]) or len(set(rows[0]))!=w:
+            raise ValueError('nonempty distinct column names required')
+        total+=w*len(rows)
+    if total>180000:raise ValueError('cell budget')
+    if not template:
+        import openpyxl
+        b=openpyxl.Workbook()
+        b.remove(b.active)
+        for n,r in data.items():
+            s=b.create_sheet(n)
+            s.append(r[0])
+            for c in s[1]:c.data_type='s'
+        buf=io.BytesIO()
+        b.save(buf)
+        b.close()
+        template=buf.getvalue()
+    else:
+        book=rs.workbook(template,formulas=True)
+        try:
+            for n,r in data.items():
+                sheet=book[n]
+                first=next(sheet.values)
+                if tuple(r[0])!=first:raise ValueError('issued header mismatch on '+n)
+                if sheet.max_row>len(r) and any(any(x is not None for x in row) for row in
+                       sheet.iter_rows(min_row=len(r)+1,max_row=min(sheet.max_row,len(r)+256),values_only=True)):
+                    raise ValueError('template has additional data on '+n)
+        finally:book.close()
+    raw=fill(template,{k:v[1:] for k,v in data.items()})
+    replay=rs.sheets(raw)
+    for name,rows in data.items():
+        for left,right in zip(rows,replay[name],strict=True):
+            for x,y in zip(left,right,strict=True):
+                if type(x) in (float,int) and type(y) in (float,int) and math.isclose(clean(x),y,abs_tol=1e-10):continue
+                if x!=y and not (x=='' and y is None):raise ValueError('schedule readback '+name)
+    return raw
+
+
+def drawing(out,doc,template=None):
+    import exports
+    if not out.endswith('.dxf') or template:raise ValueError('new DXF only')
+    units={'mm':4,'cm':5,'m':6,'in':1,'ft':2}[doc['units']]
+    layers=doc['layers']
+    if len(doc['entities'])>40000:raise ValueError('drawing entity limit')
+    d,m=exports.canvas(units,layers)
+    for o in doc['entities']:
+        tag=o['type']
+        k=o['layer']
+        if k not in layers:raise ValueError('undefined layer '+k)
+        kw={'dxfattribs':{'layer':k}}
+        if tag=='TEXT' and o['height']>0:exports.caption(m,k,o['text'],o['x'],o['y'],o['height'])
+        elif tag=='CIRCLE' and o['radius']>0:m.add_circle((o['x'],o['y']),o['radius'],**kw)
+        elif tag=='LINE':
+            a,b=o['points']
+            m.add_line(a,b,**kw)
+        elif tag=='LWPOLYLINE' and len(o['points'])>=2:
+            m.add_lwpolyline(o['points'],format='xy',close=bool(o.get('closed')),**kw)
+        else:raise ValueError('entity type or dimensions')
+    raw=exports.drawing(d)
+    d2=rs.dxf(raw)
+    if d2.units!=units:raise ValueError('drawing units')
+    for o,e in zip(doc['entities'],d2.modelspace(),strict=True):
+        if o['type']!=e.dxftype() or o['layer']!=e.dxf.layer:raise ValueError('entity type or layer readback')
+        if e.dxftype()=='TEXT' and e.dxf.text!=o['text']:raise ValueError('text readback')
+    return raw
+
+
+async def run(agent,mode,source='',output=''):
+    if mode=='help':return json.dumps(HELP,ensure_ascii=False)
+    if mode not in HELP:raise ValueError('unknown workbench mode')
+    if not source:return HELP[mode]
+    src=path(agent,source)
+    raw=await agent.session.read_file(src)
+    if len(raw)>6_000_000:raise ValueError('use a smaller set of parameters')
+    doc=json.loads(raw.decode('utf-8-sig'),object_pairs_hook=probe.unambiguous)
+    probe.finite(doc)
+    if mode=='optimize':
+        import robust
+        ans=await asyncio.to_thread(robust.solve,doc)
+        text=json.dumps(ans,ensure_ascii=False,allow_nan=False)
+        if not output or len(text)<=5000:return text[:6800] if len(text)<=6800 else 'Supply a scratch output path for the full solution.'
+        payload=text.encode()
+    if not output:raise ValueError('give a destination')
+    out=path(agent,output)
+    if src==out:raise ValueError('cannot replace the source')
+    if mode=='bundle':
+        items=doc['members']
+        if not 1<=len(items)<=180 or not out.endswith('.zip'):raise ValueError('archive type or length')
+        files={}
+        size=0
+        for key,f in items.items():
+            dest=path(agent,f)
+            if dest==out:raise ValueError('archive cannot include itself')
+            raw=await agent.session.read_file(dest)
+            size+=len(raw)
+            if size>55_000_000:raise ValueError('use task Python for large archives')
+            files[key]=raw
+        payload=await asyncio.to_thread(issue.bundle,files)
+        import zipfile
+        with zipfile.ZipFile(io.BytesIO(payload)) as z:
+            checks=probe.package(z,4)
+            if set(z.namelist())!=set(items):raise ValueError('package manifest mismatch')
+    elif mode!='optimize':
+        template=None
+        if doc.get('template'):
+            form=path(agent,doc['template'])
+            if form==out:raise ValueError('use a fresh output, keep original form')
+            template=await agent.session.read_file(form)
+        payload=await asyncio.to_thread({'report':report,'drawing':drawing,'schedule':schedule}[mode],out,doc,template)
+    if len(payload)>9_900_000:raise ValueError('use task Python for a delivery exceeding the read-back limit')
+    if mode=='optimize' and not out.endswith('.json'):raise ValueError('save decisions to scratch JSON')
+    check=await agent.session.exec('test ! -e '+shlex.quote(out),10)
+    if check.get('exit_code')!=0 and out not in getattr(agent,'generated',set()):
+        raise ValueError('destination already occupied. Choose a new working path.')
+    data,digest=await issue.deliver(agent,out,payload)
+    if not hasattr(agent,'generated'):agent.generated=set()
+    agent.generated.add(out)
+    return (f'Reopened {out} ({len(data)} bytes). SHA-256 {digest}. '+
+            (checks if mode=='bundle' else 'Check physical meaning, units and quoted sources independently.'))

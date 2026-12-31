@@ -1,0 +1,117 @@
+"""Small mixed-integer design models with an explicit budget for uncertain coefficients.
+
+In each row, any subset of coefficients can move adversarially within their
+listed radii, with total absolute fractional movement at most gamma. Variables
+are nonnegative. The LP dual of the continuous knapsack yields a linear
+counterpart. The postsolve check sorts the products directly without reusing
+the counterpart. No expressions are executed.
+"""
+import math
+import numpy as np
+from scipy.optimize import Bounds, LinearConstraint, milp
+from scipy.sparse import coo_array
+
+
+def finite(x):
+    if type(x) not in (int,float) or not math.isfinite(x) or abs(x)>1e13:
+        raise ValueError('coefficients and finite bounds must be numbers with magnitude <= 1e13')
+    return float(x)
+
+
+def penalty(products,gamma):
+    ordered=sorted(products,reverse=True)
+    if not 0<=gamma<=len(ordered) or any(t<0 for t in ordered):
+        raise ValueError('invalid uncertainty set')
+    whole=math.floor(gamma)
+    tail=0. if whole==len(ordered) else (gamma-whole)*ordered[whole]
+    return math.fsum(ordered[:whole])+tail
+
+
+def parse(data):
+    vs=data['variables']
+    if not isinstance(vs,dict) or not 1<=len(vs)<=1800:raise ValueError('1 to 1800 variables')
+    variables={}
+    for k,item in vs.items():
+        if not isinstance(k,str) or not 1<=len(k)<=80:raise ValueError('variable name')
+        lo=finite(item.get('min',0))
+        hi=finite(item['max'])
+        if lo<0 or lo>hi:raise ValueError('require 0 <= min <= max for '+k)
+        if type(item.get('integer',True)) is not bool:raise ValueError('integer is a boolean')
+        variables[k]=(lo,hi,finite(item.get('cost',0)),int(item.get('integer',True)))
+    rows=[]
+    for i,r in enumerate(data['rows']):
+        def vals(d):
+            if not isinstance(d,dict) or not set(d)<=vs.keys():raise ValueError(f'unknown variable in row {i}')
+            return {k:finite(x) for k,x in d.items()}
+        a=vals(r['a'])
+        rad=vals(r.get('radius',{}))
+        gamma=finite(r.get('gamma',len(rad)))
+        if min(rad.values(),default=0)<0 or not 0<=gamma<=len(rad):raise ValueError('radius or gamma')
+        low=finite(r['min']) if 'min' in r else -math.inf
+        high=finite(r['max']) if 'max' in r else math.inf
+        if not a or low>high or not set(r)&{'min','max'}:raise ValueError(f'invalid row {i}')
+        rows.append((str(r.get('id',i))[:96],a,low,high,rad,gamma,str(r.get('unit',''))[:24]))
+    if (not 1<=len(rows)<=4200 or sum(len(a)+len(d) for _,a,_,_,d,_,_ in rows)>85000 or
+            sum(len(d) for _,_,_,_,d,_,_ in rows)>5000):raise ValueError('model size')
+    return variables,rows
+
+
+def verify(variables,rows,x):
+    if set(x)!=set(variables):raise ValueError('decision vector')
+    for k,(lo,hi,c,integer) in variables.items():
+        if not math.isfinite(x[k]) or x[k]<lo-1e-7 or x[k]>hi+1e-7 or (integer and x[k]!=round(x[k])):
+            raise ValueError('postsolve variable '+k)
+    out=[]
+    for name,a,lo,hi,rad,gamma,unit in rows:
+        lhs=math.fsum(w*x[k] for k,w in a.items())
+        stress=penalty((d*x[k] for k,d in rad.items()),gamma)
+        margin=min(lhs-lo,hi-lhs)-stress
+        limit=lo if lhs-lo<hi-lhs else hi
+        scale=max(1.,abs(lhs),abs(limit),stress)
+        if margin<-(1e-7+1e-9*scale):raise ValueError('postsolve residual '+name)
+        out.append(dict(id=name,nominal=lhs,stress=stress,slack=margin,unit=unit,scaled_slack=margin/scale))
+    return dict(cost=math.fsum(variables[k][2]*t for k,t in x.items()),values=x,
+                rows=len(out),tight=sorted(out,key=lambda v:v['scaled_slack'])[:12])
+
+
+def solve(data):
+    variables,rows=parse(data)
+    cols=list(variables.values())
+    ind={k:i for i,k in enumerate(variables)}
+    I,J,V,b=[],[],[],[]
+    def upper(line,limit):
+        for j,v in line:
+            if v:
+                I.append(len(b))
+                J.append(j)
+                V.append(v)
+        b.append(limit)
+    def aux():
+        cols.append((0.,np.inf,0.,0))
+        return len(cols)-1
+    for name,a,lo,hi,rad,gamma,unit in rows:
+        extra=[]
+        if gamma>=len(rad):extra=[(ind[k],v) for k,v in rad.items()]
+        elif gamma>0:
+            t=aux()
+            extra=[(t,gamma)]
+            for k,d in rad.items():
+                u=aux()
+                upper([(ind[k],d),(t,-1),(u,-1)],0)
+                extra.append((u,1))
+        if hi<math.inf:upper([(ind[k],v) for k,v in a.items()]+extra,hi)
+        if lo>-math.inf:upper([(ind[k],-v) for k,v in a.items()]+extra,-lo)
+    A=coo_array((np.array(V,float),(np.array(I,int),np.array(J,int))),shape=(len(b),len(cols))).tocsc()
+    low,high,c,integral=np.array(cols,float).T
+    r=milp(c,integrality=integral,bounds=Bounds(low,high),constraints=LinearConstraint(A,-np.inf,b),
+           options={'time_limit':10.,'mip_rel_gap':1e-7,'node_limit':20000})
+    if r.x is None:return {'status':'infeasible' if r.status==2 else 'no verified candidate','detail':str(r.message)[:250]}
+    x={}
+    for name,i in ind.items():
+        value=float(r.x[i])
+        x[name]=round(value) if integral[i] else max(0.,value)
+    result=verify(variables,rows,x)
+    result['status']='optimal within solver tolerances' if r.status==0 else 'feasible incumbent'
+    bound=getattr(r,'mip_dual_bound',None)
+    if bound is not None and math.isfinite(bound):result['lower_bound']=float(bound)
+    return result
