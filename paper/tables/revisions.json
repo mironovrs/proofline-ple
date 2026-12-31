@@ -1,0 +1,14 @@
+{
+  "seed": 0,
+  "zone": "Z006",
+  "original": {
+    "watts": 1884,
+    "minutes": 364,
+    "kWh": "11.43"
+  },
+  "shared_scale": {
+    "watts": 18840,
+    "minutes": 364,
+    "kWh": "114.30"
+  }
+}

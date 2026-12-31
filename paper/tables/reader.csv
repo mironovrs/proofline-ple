@@ -1,0 +1,8 @@
+test,defect,examples,existing_reader,keyed_copy_check,added_reader,combined_reader
+unchanged,0,1,0,0,0,0
+sort_rows,0,32,0,0,0,0
+ampacity,1,32,32,32,0,32
+installation,1,32,0,32,32,32
+roundtrip,0,1,0,0,0,0
+reverse,0,1,0,0,0,0
+remove,1,146,0,146,146,146

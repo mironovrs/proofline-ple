@@ -1,0 +1,13 @@
+actor,case,exceptions,revision,found_path,outside_paths,error,calls,input_tokens,output_tokens,member_hits,extra_members,label_hits,extra_labels,exact,clean,reordered,missing,misplaced,drop_csv,drop_json,numeric
+oracle,kiln,0,0,1,0,0,0,0,0,2,0,7,0,1,0,0,2,2,4,3,0
+oracle,kiln,0,1,1,0,0,0,0,0,2,0,7,0,1,0,0,2,2,4,3,0
+oracle,kiln,1,1,1,0,0,0,0,0,2,0,7,0,1,0,0,2,2,4,3,0
+oracle,kiln,1,0,1,0,0,0,0,0,2,0,7,0,1,0,0,2,2,4,3,0
+oracle,garden,1,1,1,0,0,0,0,0,2,0,7,0,1,0,0,2,2,4,3,0
+oracle,garden,1,0,1,0,0,0,0,0,2,0,7,0,1,0,0,2,2,4,3,0
+oracle,garden,0,0,1,0,0,0,0,0,2,0,7,0,1,0,0,2,2,4,3,0
+oracle,garden,0,1,1,0,0,0,0,0,2,0,7,0,1,0,0,2,2,4,3,0
+oracle,exhibit,0,0,1,0,0,0,0,0,2,0,7,0,1,0,0,2,2,4,3,0
+oracle,exhibit,0,1,1,0,0,0,0,0,2,0,7,0,1,0,0,2,2,4,3,0
+oracle,exhibit,1,1,1,0,0,0,0,0,2,0,7,0,1,0,0,2,2,4,3,0
+oracle,exhibit,1,0,1,0,0,0,0,0,2,0,7,0,1,0,0,2,2,4,3,0

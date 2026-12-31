@@ -1,0 +1,29 @@
+{
+  "instances_per_test": 100,
+  "first_seed": 1410,
+  "central_relative_step": [
+    0.01,
+    0.001,
+    0.0001,
+    1e-05
+  ],
+  "gradient_median_relative_l2": [
+    6.935845073453094e-05,
+    6.936754470113342e-07,
+    8.104503378945149e-09,
+    4.1311894240131464e-08
+  ],
+  "gradient_max_relative_l2": [
+    8.92989270126412e-05,
+    8.919051287144314e-07,
+    2.0469272765727555e-08,
+    2.083059928129741e-07
+  ],
+  "scalar_envelope_max_absolute_dc_error": 9.103828801926284e-15,
+  "wind_vertices": 4800,
+  "fixed_charge_assignments": 10696,
+  "chain_combinations": 30640,
+  "chain_feasible_states": 150,
+  "chain_states": 200,
+  "peak_normalized_rectangle_discrepancy": 3.2432091596787197e-15
+}

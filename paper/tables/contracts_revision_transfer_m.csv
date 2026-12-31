@@ -1,0 +1,13 @@
+actor,case,exceptions,revision,found_path,outside_paths,error,calls,input_tokens,output_tokens,member_hits,extra_members,label_hits,extra_labels,exact,clean,reordered,missing,misplaced,drop_csv,drop_json,numeric
+M,kiln,0,0,1,0,0,1,522,284,2,0,7,0,1,0,0,2,2,4,3,0
+M,kiln,0,1,1,0,0,1,531,204,2,0,4,0,0,0,0,2,2,4,0,0
+M,kiln,1,1,1,0,0,1,559,286,2,0,7,0,1,0,0,2,2,4,3,0
+M,kiln,1,0,1,0,0,1,550,211,2,0,7,0,1,0,0,2,2,4,3,0
+M,garden,1,1,1,0,0,1,554,250,2,0,7,0,1,0,0,2,2,4,3,0
+M,garden,1,0,1,0,0,1,545,187,2,0,7,0,1,0,0,2,2,4,3,0
+M,garden,0,0,1,0,0,1,517,191,0,0,0,0,0,0,0,0,0,0,0,0
+M,garden,0,1,1,0,0,1,526,228,2,0,7,0,1,0,0,2,2,4,3,0
+M,exhibit,0,0,1,0,0,1,522,243,2,0,7,0,1,0,0,2,2,4,3,0
+M,exhibit,0,1,1,0,0,1,531,223,2,0,7,0,1,0,0,2,2,4,3,0
+M,exhibit,1,1,1,0,0,1,559,223,2,0,7,0,1,0,0,2,2,4,3,0
+M,exhibit,1,0,1,0,0,1,550,234,2,0,7,0,1,0,0,2,2,4,3,0

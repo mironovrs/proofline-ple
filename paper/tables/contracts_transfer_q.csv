@@ -1,0 +1,13 @@
+actor,case,exceptions,revision,found_path,outside_paths,error,calls,input_tokens,output_tokens,member_hits,extra_members,label_hits,extra_labels,exact,clean,reordered,missing,misplaced,drop_csv,drop_json,numeric
+Q,kiln,0,0,1,0,0,1,608,574,0,0,0,0,0,0,0,0,0,0,0,0
+Q,kiln,0,1,1,0,0,1,617,513,0,0,0,0,0,0,0,0,0,0,0,0
+Q,kiln,1,1,1,0,0,1,642,843,0,0,0,0,0,0,0,0,0,0,0,0
+Q,kiln,1,0,1,0,0,1,633,503,0,0,0,0,0,0,0,0,0,0,0,0
+Q,garden,1,1,1,0,0,1,637,898,0,0,0,0,0,0,0,0,0,0,0,0
+Q,garden,1,0,1,0,0,1,628,548,0,0,0,0,0,0,0,0,0,0,0,0
+Q,garden,0,0,1,0,0,1,603,791,0,0,0,0,0,0,0,0,0,0,0,0
+Q,garden,0,1,1,0,0,1,612,396,0,0,0,0,0,0,0,0,0,0,0,0
+Q,exhibit,0,0,1,0,0,1,605,661,0,0,0,0,0,0,0,0,0,0,0,0
+Q,exhibit,0,1,1,0,0,1,614,699,2,0,7,0,1,0,0,2,2,4,3,0
+Q,exhibit,1,1,1,0,0,1,639,618,2,0,7,0,1,0,0,2,2,4,3,0
+Q,exhibit,1,0,1,0,0,1,630,415,2,0,7,0,1,0,0,2,2,4,3,0

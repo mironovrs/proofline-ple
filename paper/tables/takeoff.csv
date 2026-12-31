@@ -1,0 +1,6 @@
+series,score,identical_tables,same_main_text,optional_question,same_entire_note
+study_M,0.330435,4,1,1,1
+study_Q,0.347826,4,1,1,0
+draft_M,0.330435,4,1,0,0
+reader_M,0.330435,4,1,0,0
+release_M,0.330435,4,1,0,0

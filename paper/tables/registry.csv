@@ -1,0 +1,13 @@
+set,actor,requirements,filenames,score,agent_seconds,tokens
+pilot,ministral-8b,90,simplified,0.274286,40,1241
+pilot,ministral-8b,90,exact,0.274286,11,1242
+pilot,ministral-8b,146,simplified,0.914045,11,1202
+pilot,ministral-8b,146,exact,0.914045,11,1207
+repeat,ministral-8b,90,simplified,0.274286,11,1234
+repeat,ministral-8b,90,exact,0.274286,10,1222
+repeat,ministral-8b,146,simplified,0.914045,42,1235
+repeat,ministral-8b,146,exact,0.914045,10,1225
+repeat,qwen35-9b,90,simplified,0.274286,16,2289
+repeat,qwen35-9b,90,exact,0.274286,13,1872
+repeat,qwen35-9b,146,simplified,0.914045,15,2049
+repeat,qwen35-9b,146,exact,0.914045,14,2092

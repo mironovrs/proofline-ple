@@ -1,0 +1,8 @@
+task,drawing,entities,labels,aspect,outside_saved,outside_4_3,outside_16_10,outside_16_9,outside_2_1,max_x_ratio,max_y_ratio
+heat-rejection-life-cycle-cost,1,80,70,1.34,14,14,0,0,0,1.389887,0.870677
+heat-rejection-life-cycle-cost,2,80,70,1.34,14,14,0,0,0,1.389887,0.870677
+heat-rejection-life-cycle-cost,3,67,58,1.34,14,14,0,0,0,1.366528,0.871751
+lv-cable-sizing,1,923,862,1.34,270,270,138,39,0,1.86008,0.789881
+roof-deck-design,1,99,23,1.34,0,0,0,0,0,1.053757,0.928731
+seismic-diaphragm-shear,1,289,154,1.34,49,49,8,2,0,1.825127,0.557005
+wind-diaphragm-shear,1,260,126,1.34,35,37,13,2,0,1.792116,0.759582

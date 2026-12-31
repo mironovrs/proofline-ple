@@ -1,0 +1,75 @@
+{
+  "n_per_condition": 160,
+  "independent_fixtures": 160,
+  "units": [
+    "Wh",
+    "volume",
+    "pressure",
+    "trench",
+    "expense",
+    "energy",
+    "dc",
+    "mass"
+  ],
+  "measures": "archives accepted",
+  "valid": [
+    "original",
+    "reorder"
+  ],
+  "defect": [
+    "lost_key",
+    "swap_values",
+    "decimal_shift",
+    "split_duplicate",
+    "compensating_error",
+    "round_early",
+    "shared_scale"
+  ],
+  "counts": {
+    "original": {
+      "parsed": 160,
+      "pooled": 160,
+      "keyed": 160
+    },
+    "reorder": {
+      "parsed": 160,
+      "pooled": 160,
+      "keyed": 160
+    },
+    "lost_key": {
+      "parsed": 160,
+      "pooled": 0,
+      "keyed": 0
+    },
+    "swap_values": {
+      "parsed": 160,
+      "pooled": 160,
+      "keyed": 0
+    },
+    "decimal_shift": {
+      "parsed": 160,
+      "pooled": 0,
+      "keyed": 0
+    },
+    "split_duplicate": {
+      "parsed": 160,
+      "pooled": 160,
+      "keyed": 0
+    },
+    "compensating_error": {
+      "parsed": 160,
+      "pooled": 160,
+      "keyed": 0
+    },
+    "round_early": {
+      "parsed": 160,
+      "pooled": 0,
+      "keyed": 0
+    },
+    "shared_scale": {
+      "parsed": 160,
+      "pooled": 160,
+      "keyed": 160
+    }
+  }
+}

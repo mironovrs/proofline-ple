@@ -1,0 +1,17 @@
+{
+  "synthetic": {
+    "seed": 4137,
+    "cases": 120,
+    "placements": 37838,
+    "max_error_K": 3.552713678800501e-15
+  },
+  "cable": {
+    "banks": 2,
+    "column_count": 45,
+    "bank_orders": 33,
+    "placements": 17678,
+    "max_error_K": 7.105427357601002e-15,
+    "heat_path": 10,
+    "max_table_error_K": 4.947511733632837e-08
+  }
+}

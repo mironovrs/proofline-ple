@@ -1,0 +1,11 @@
+intervention,fixtures,should_revisit,changed_file,internal_relation,current_source_relation,audit_with_internal,audit_with_source
+original,160,0,0,0,0,0,0
+reorder,160,0,160,0,0,160,160
+lost_key,160,1,160,160,160,160,160
+swap_values,160,1,160,160,160,160,160
+decimal_shift,160,1,160,160,160,160,160
+split_duplicate,160,1,160,160,160,160,160
+compensating_error,160,1,160,160,160,160,160
+round_early,160,1,160,160,160,160,160
+shared_scale,160,1,160,0,160,160,160
+source_revision,160,1,0,0,160,0,160

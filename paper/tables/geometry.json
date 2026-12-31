@@ -1,0 +1,49 @@
+{
+  "n": 120,
+  "measures": "packages accepted",
+  "solids_per_fixture": 6,
+  "base_meshes": 720,
+  "example_dimensions_mm": [
+    2900,
+    2200,
+    280
+  ],
+  "maximum_corner_error_m": 1.4210854715202004e-14,
+  "counts": {
+    "valid": {
+      "table": 120,
+      "volume": 120,
+      "extent": 120
+    },
+    "reorder": {
+      "table": 120,
+      "volume": 120,
+      "extent": 120
+    },
+    "invoice_only": {
+      "table": 0,
+      "volume": 0,
+      "extent": 0
+    },
+    "shared_depth": {
+      "table": 120,
+      "volume": 0,
+      "extent": 0
+    },
+    "translated": {
+      "table": 120,
+      "volume": 120,
+      "extent": 0
+    },
+    "reshaped": {
+      "table": 120,
+      "volume": 120,
+      "extent": 0
+    },
+    "common_origin": {
+      "table": 120,
+      "volume": 120,
+      "extent": 120
+    }
+  }
+}

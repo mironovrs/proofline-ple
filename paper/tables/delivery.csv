@@ -1,0 +1,3 @@
+version,read_events,write_events,postwrite_reads,members,at_root
+general,14,1,1,1,0
+specialist,31,2,2,5,5
