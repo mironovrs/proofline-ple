@@ -102,7 +102,7 @@ class Proofline(engine.Agent):
         if any(t['function']['name']=='reconcile_tables' for t in self.tools):return
         self.tools.append(engine.tool('reconcile_tables',
             'Check an engineering relation across saved CSV, JSON or XLSX tables including ZIP members. '
-            'Joins by keys, checks units and totals, rechecks changed bytes before finishing. '
+            'Joins by keys, checks units, totals or labels, reopens both sources before finishing. '
             'Call with no plan for format and example. Give a short reference and reuse it after repair.',
             [],reference={'type':'string'},plan={'type':'string'}))
         self.guidance+=("""
@@ -111,6 +111,9 @@ with a delivery or check a balance across exported tables. A repeated key is an 
 aggregation is explicit. First inspect headers and scales. Include nested ZIP members.
 Use absolute tolerances justified by the specified precision. Check the original assumptions
 independently. A matched total cannot establish engineering adequacy or source completeness.
+Prefer a separately issued source over two copies in your own archive. If a revision changes,
+confirm the authority and rerun affected checks. For a required one-to-one mapping, use
+mode "labels" to compare categorical fields by ID, including installation or clause references.
 For uncertain linear limits with justified bounds, workbench optimize reports how much of
 the coefficient uncertainty can act at once before the decision fails. Test the tightest
 row again using the rounded decisions in the actual file. Do not invent tolerances.

@@ -163,6 +163,18 @@ def paths(plan):
 
 
 def reconcile(plan,files):
+    if plan.get('mode')=='labels':
+        import recordguard
+        if set(plan)!={'left','right','mode'}:raise ValueError('label comparison takes only left and right')
+        left,right=plan['left'],plan['right']
+        allowed={'file','sheet','member','rows','by','labels'}
+        if any(set(s)-allowed for s in (left,right)):
+            raise ValueError('unexpected selector in label comparison')
+        if (len(left['by'])!=len(right['by']) or len(left['labels'])!=len(right['labels']) or left==right):
+            raise ValueError('need two different selectors with matching key and label widths')
+        def read(spec):
+            return recordguard.labels(table(spec,files),spec['by'],spec['labels'])
+        return recordguard.compare(read(left),read(right))
     if set(plan)-{'unit','tolerance','sense','left','right'}:raise ValueError('unexpected check field')
     unit=plan['unit']
     factor,dims=scale([unit])
@@ -204,6 +216,9 @@ EXAMPLE={
     'unit':'kWh','tolerance':0.005,'sense':'==',
 }
 HELP=('Provide one plan as JSON. Example: '+json.dumps(EXAMPLE)+
+      '. For exact identity, use {"mode":"labels","left":{"file":"source.csv","by":["ID"],'
+      '"labels":["class"]},"right":{"file":"report.csv","by":["id"],"labels":["system"]}}. '
+      'Unique keys and nonempty literal labels (text or integers) on both sides, paired in order'+
       '. Use CSV, XLSX with sheet, or a JSON array with optional rows key. member selects an exact path in a ZIP. '
       'Use literal column names. Each row contributes its product of named numeric columns. '
       'by lists matching key columns in order. An empty list means the grand total. '

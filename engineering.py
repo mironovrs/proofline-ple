@@ -436,7 +436,7 @@ async def plan_services(agent):
 
 
 async def plan_cables(agent):
-    import cables,cable_issue
+    import cables,cable_issue,recordguard
     from issue import deliver
     from recordset import Records
     base,target=package_paths(agent.session.instruction)
@@ -448,7 +448,10 @@ async def plan_cables(agent):
     await rec.fetch(agent,[r'\.(?:pdf|csv|dxf|xlsx)$'])
     p=await asyncio.to_thread(cables.read,rec)
     sol=await asyncio.to_thread(cables.solve,p)
+    planned=await asyncio.to_thread(cable_issue.register,rec,p,sol)
+    frozen=recordguard.cable_reference(p,planned)
     raw=await asyncio.to_thread(cable_issue.issue,rec,p,sol)
+    await asyncio.to_thread(recordguard.check_cables,frozen,raw)
     report=await asyncio.to_thread(cable_issue.replay,raw,p)
     stored,digest=await deliver(agent,target,raw)
     reply=await consult(agent,
@@ -460,8 +463,10 @@ async def plan_cables(agent):
     branch=first_object(reply).get('test','voltage')
     check=await asyncio.to_thread(cable_issue.sensitivity,p,sol,branch)
     raw=await asyncio.to_thread(cable_issue.issue,rec,p,sol,check)
+    await asyncio.to_thread(recordguard.check_cables,frozen,raw)
     await asyncio.to_thread(cable_issue.replay,raw,p)
     stored,digest=await deliver(agent,target,raw)
+    await asyncio.to_thread(recordguard.check_cables,frozen,stored)
     report=await asyncio.to_thread(cable_issue.replay,stored,p)
     return (f'Delivered {target}. Reopened {report["lines"]} circuits, {report["feet"]} conductor ft, '
             f'USD {report["cost"]}. Smallest voltage allowance {report["voltage"][0]:.4f} percentage '

@@ -42,6 +42,20 @@ The workbench solves the linear or mixed-integer design with a dual formulation.
 
 The same tests perturb DXF primitives while keeping their type and layer. The reader compares the actual vertices in a common coordinate system. A second set checks differences between absolute temperature and temperature rise, power and energy, mass and force, and columns with the same sum but different identifiers.
 
+The electrical procedure also freezes the intended requirement register before it writes a workbook. On reopening, `recordguard.py` compares entries by requirement ID and compares each cable's description and installation class with the corresponding circuit record. Reordering rows is harmless. A disappeared entry requires a new review. This test catches loss in transfer, but cannot recover an obligation that was absent from the plan in the first place.
+
+On an unfamiliar project the model can request the same kind of comparison through `reconcile_tables`. For example, this plan checks the installation class of each asset against a separately issued source. The controller reads the two selected files again at final review when time and review budget permit.
+
+```json
+{
+  "mode": "labels",
+  "left": {"file": "approved.csv", "by": ["tag"], "labels": ["class"]},
+  "right": {"file": "delivery.zip", "member": "schedule.csv", "by": ["id"], "labels": ["installation"]}
+}
+```
+
+Labels are non-empty text or integers. Identifier strings retain leading zeros. Each key must appear exactly once per table. Quantities use the separate dimension-aware mode.
+
 ## Run with the official kit
 
 Use [Google's kit](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3) on Linux with Docker, uv, Harbor 0.20.0 with websockets and approved access to the [dataset](https://huggingface.co/datasets/google/physical-engineerings-last-exam). Keep tokens, project records, logs and experimental copies outside this checkout. Use a disposable working copy for new runs. Export updates the working copy.
