@@ -13,6 +13,27 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 
+def separate_member(path,inside,instruction,expected):
+    """Recover a joined proposal only for an unambiguous archive already named.
+
+    Never infer a new destination. Keep the inside name for the same literal
+    and path checks as a proposal that arrived in the intended format.
+    """
+    if not isinstance(path,str) or not isinstance(inside,str) or inside or len(path)>2048:
+        return path,inside
+    match=re.fullmatch(r'(.+?\.zip)/([^\r\n]+)',path,re.I)
+    if not match or path in expected:return path,inside
+    outer,member=match.groups()
+    if not outer or not member or outer not in instruction or member not in instruction:
+        return path,inside
+    if any(v in ('.','..') for v in outer.split('/')) or '//' in outer or ':' in outer:
+        return path,inside
+    hits=[k for k in expected if k==outer or k.endswith('/'+outer)]
+    if len(hits)!=1 or not hits[0].lower().endswith('.zip'):
+        return path,inside
+    return outer,member
+
+
 def retain_claims(instruction,expected,proposal):
     """Match requests to known output paths and literal labels, refusing path ambiguity."""
     obligations={}
@@ -23,6 +44,7 @@ def retain_claims(instruction,expected,proposal):
     for obj in outputs[:32]:
         if not isinstance(obj,dict):continue
         path,inside=obj.get('path'),obj.get('member','')
+        path,inside=separate_member(path,inside,instruction,expected)
         if not isinstance(path,str) or not path or path not in instruction:continue
         if not isinstance(inside,str) or len(inside)>210 or inside not in instruction:continue
         if inside and not re.search(r'(?<![\w./-])'+re.escape(inside)+r'(?![\w/-]|\.\w)',instruction):
@@ -122,6 +144,11 @@ async def propose(agent):
         'For every required delivery or required ZIP member, give an object with path (exact outer file name '
         'including its requested directory), member (literal inner path or empty string), labels (the exact '
         'mandatory CSV column names, or required Excel tab names, or top-level JSON keys, otherwise an empty array). '
+        'For a ZIP repeat the SAME outer path in one object per required member. Never append a member to path. '
+        'Use this example only to understand the shape, replacing all example terms with actual request terms. '
+        '{"outputs":[{"path":"output/example.zip","member":"parts.csv","labels":["quantity","unit"]},'
+        '{"path":"output/example.zip","member":"audit.xlsx","labels":["Totals"]}],"evidence":[]}. '
+        'Use member="" only for a standalone file outside an archive. Preserve case, subdirectories and spaces. '
         'Exclude examples, inputs and optional outputs. For evidence copy at most five short literal spans from '
         'the request identifying critical conditions such as limits, coordinate conventions and required authority. '
         'No solution, no code, no actions.',text,2300)

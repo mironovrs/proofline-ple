@@ -56,6 +56,8 @@ On an unfamiliar project the model can request the same kind of comparison throu
 
 Labels are non-empty text or integers. Identifier strings retain leading zeros. Each key must appear exactly once per table. Quantities use the separate dimension-aware mode.
 
+The general loop can also check an unfamiliar archive layout. A model sometimes returns a member as part of a path, for example `output/set.zip/pumps.csv`. The reader can split that notation into an already expected outer file and the exact printed inner name. It rejects ambiguous destinations and nonliteral members. It reads a known file and compares the member list without extracting the archive or opening a new path supplied by the model. The same check can report missing worksheet names or columns. It cannot certify values merely because their column names survived.
+
 ## Run with the official kit
 
 Use [Google's kit](https://github.com/google-research/ple/tree/40357c967e22240509792623c54ffd4a61e044d3) on Linux with Docker, uv, Harbor 0.20.0 with websockets and approved access to the [dataset](https://huggingface.co/datasets/google/physical-engineerings-last-exam). Keep tokens, project records, logs and experimental copies outside this checkout. Use a disposable working copy for new runs. Export updates the working copy.
