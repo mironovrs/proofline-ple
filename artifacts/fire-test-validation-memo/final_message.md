@@ -1,0 +1,1 @@
+Delivered and reopened /app/files/output/Technical_review.docx. First-crossing comparison S 131 min, D 118 min, E +13 min, uncertainty ±9 min. Tolerance 11.8 min. Review draft only. SHA-256 78e1819ec22c402b6d447dc45dfa5e0e41e48ff873b7f2428f5c9c4978c433b9

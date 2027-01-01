@@ -1,0 +1,1 @@
+Delivered and replayed /filesystem/final_batch4__mechanical_task3_ct_heat_lcc__blind/output/submission.zip. 3 plants and 180 bins per plant. Combined simulated life-cycle savings USD 804,912.35. Confirm close operating margins and metering assumptions before issue. SHA-256 a672c8f1989115f739d301be0fd15e7859bbf6a73b6d3c084d6bfc5c1f4f5904
