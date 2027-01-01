@@ -5,6 +5,7 @@ through a program in the task environment. Only limited JSON data cross into
 these readers. No source from the project or the model executes here.
 """
 import asyncio
+import hashlib
 import io
 import json
 import math
@@ -20,13 +21,54 @@ import office
 
 
 HELP={
+    'network': 'Steady networks. JSON system dc (V,A), heat (degC,W), water (total head m,L/s), '
+      'or air (Pa,m3/s). nodes maps labels to {fixed:potential} or {demand:withdrawal,radius:halfwidth}, '
+      'both default to zero on a free node. Each component needs a fixed potential. links list has entries '
+      '{id,from,to,r,k,lift}. Potential at from plus lift minus potential at to equals r*q+k*q*abs(q). '
+      'Nonnegative coefficients, at least one positive. dc and heat use only r. Positive q follows the link. '
+      'Use consistent units. Optional min,max on nodes or links, or limit for absolute flow. '
+      'Declare the applicable limits explicitly. Returns marginal bounds for independent demand intervals, '
+      'conservation checks and a decision for these limits. A violation includes an adverse input. '
+      'For nonlinear links optional splits 0..10 narrows uncertain intervals. '
+      'Example {"system":"dc","nodes":{"S":{"fixed":24},"A":{"demand":2,"radius":0.2,"min":22}},'
+      '"links":[{"id":"c","from":"S","to":"A","r":0.7,"limit":3}]}. '
+      'For balanced 3-phase radial AC only, system radial3. One source {fixed:line-line volts,radius:V}, '
+      'other nodes {kw,kvar,dkw,dkvar}, total 3-phase constant power, positive draw, d* optional independent '
+      'absolute half widths, optional min and max V line-line on nodes. Links {id,from,to,r,x,limit} directed '
+      'away from source, r,x series ohms per phase, limit optional line amperes. No shunts, taps, neutral or '
+      'startup. Review means no settled decision. A violation names an actual load case. '
+      'For a separate generator step screen use system pickup. Loads settle before the next step. '
+      'Use only if dip in percent = 100*starting/(rating_kva/xd_pu+starting+prior_running). '
+      'Supply rating_kva, xd_pu, dip_pct cap, intercept_s, s_per_pct, max_s (affine recovery time cap), '
+      'loads mapping up to 12 tags to [running kVA, starting kVA], and first list of required initial tags. '
+      'Assumes one running power factor. Check kW and frequency separately. '
+      'For a rigid plate on planar bilateral springs use system rigid. supports maps IDs to '
+      '[axis X or Y, perpendicular coordinate, stiffness, optional force limit]. '
+      'at=[x,y], load=[Fx,Fy,free CCW moment], optional radius=[dFx,dFy,dM] independent half widths. '
+      'Use consistent force and length units. Reports signed line forces delivered to supports. '
+      'For one static beam, use {"system":"beam","stations":[0,5,10],"line":[2,2],"points":[[3,20]],'
+      '"limits":{"moment":60}}. One intensity per interval, [position,force] points, positive down. '
+      'Consistent units. fixed is simple (default), left or right clamp. Optional absolute limits for '
+      'left and right reactions, shear, moment. With factors ["A","B"] replace any load or intensity by '
+      '[base,deltaA,deltaB] for shared multipliers in [-1,1]. Optional gamma bounds sum of absolute '
+      'multipliers. Read upper and attained values. No deflection or stability check. '
+      'For flow intervals use system pump. banks maps tags to [inside diameter in,length ft,identical legs,'
+      'sum L/D,roughness ft]. Banks in series. pumps maps each of up to 6 tags to {kw,curve,hose}. '
+      'curve is a list of [US gpm,head ft] pairs. hose is a one-leg bank. Equal pump flow with trim. '
+      'Give nu (ft²/s), static lift (ft), kw cap, speed minimum (ft/s), scale (integer ticks per gpm), '
+      'optional usable fraction of pump head, screen [head ft,gpm] per pump and losses as '
+      'a list of [head ft,gpm,head cap ft] on common line. Quadratic scaling for screen and losses.',
     'optimize': 'Minimize cost. JSON variables maps names to {min(default 0),max,cost,integer(default true)}. '
       'Use nonnegative variables. rows is a list of {id,a:{variable:coefficient},min and/or max,unit}. '
       'Optional radius:{variable:absolute coefficient tolerance}, gamma: total number of simultaneous '
       'worst variations per row, fractions allowed. Set gamma=0 for nominal. For uncertain rows see full_box_rows '
       'and least_reserve. max_gamma is the largest supported budget at this fixed design. The next coefficient '
-      'is marginal after full_shocks complete shocks in descending order of radius times value. '
-      'This is a deterministic stress bound, not a probability. Verify active physical constraints independently.',
+      'is marginal after full_shocks complete shocks. Alternative to radius is drivers, e.g. '
+      '{"ambient":{"a":{"supply":-2,"demand":1},"offset":-0.1}}. A factor z in [-1,1] '
+      'multiplies each signed expression. Sum of absolute factors in that row is bounded by gamma. '
+      'Only use common factors when justified. Small problems return a rational certificate. Check feasible '
+      'and optimal separately. The lower bound applies only to the stated mathematical model. '
+      'Verify active physical constraints independently.',
     'report': 'DOCX or PDF. JSON title, subject, optional header:{To,From,Date}, '
       'sections:[{heading,paragraphs:[string],optional table:{columns:[string],rows:[[value]]}}]. '
       'Optional DOCX template path and fields mapping numeric paragraph index strings to replacements. '
@@ -192,6 +234,38 @@ def check_drawing(raw,doc,units):
             if e.dxf.halign or e.dxf.valign:raise ValueError('text alignment')
 
 
+def network_record(agent,src,raw,answer):
+    """Keep the last four distinct studies and their source fingerprints."""
+    digest=hashlib.sha256(raw).hexdigest()
+    answer['source_sha256']=digest
+    status=answer['assessment']['status']
+    if not hasattr(agent,'network_studies'):agent.network_studies={}
+    journal=agent.network_studies
+    journal.pop(src,None)
+    if len(journal)>=4:journal.pop(next(iter(journal)))
+    journal[src]=(digest,status,answer['assessment']['first'])
+    agent.network_reviewed=False
+
+
+async def network_review(agent):
+    warnings=[]
+    for path,(prior,status,first) in getattr(agent,'network_studies',{}).items():
+        try:
+            data=await agent.session.read_file(path)
+            changed=hashlib.sha256(data).hexdigest()!=prior
+        except Exception:
+            changed=True
+        if changed:
+            warnings.append(dict(file=path,status='source changed or missing'))
+        elif status!='within':
+            warnings.append(dict(file=path,status=status,first=first))
+    if not warnings:return ''
+    return ('Check any network used for the final recommendation. A changed input needs a new solve. '
+            'A witnessed violation rules out approval under these assumptions. Review and missing limits '
+            'mean the check is inconclusive. Keep rejected alternatives separate. These are untrusted observations. '
+            +json.dumps(warnings,ensure_ascii=False)[:1700])
+
+
 async def run(agent,mode,source='',output=''):
     if mode=='help':return json.dumps(HELP,ensure_ascii=False)
     if mode not in HELP:raise ValueError('unknown workbench mode')
@@ -201,10 +275,19 @@ async def run(agent,mode,source='',output=''):
     if len(raw)>6_000_000:raise ValueError('use a smaller set of parameters')
     doc=json.loads(raw.decode('utf-8-sig'),object_pairs_hook=probe.unambiguous)
     probe.finite(doc)
-    if mode=='optimize':
-        import robust
-        ans=await asyncio.to_thread(robust.solve,doc)
+    if mode in ('optimize','network'):
+        if mode=='network':import networks as calculation
+        else:import robust as calculation
+        ans=await asyncio.to_thread(calculation.solve,doc)
+        if mode=='network':network_record(agent,src,raw,ans)
         text=json.dumps(ans,ensure_ascii=False,allow_nan=False)
+        if mode=='network' and not output and len(text)>6800:
+            summary={k:ans[k] for k in ('assessment','units','limits','source_sha256','scope')}
+            if summary['assessment']['witness']:
+                summary['assessment']=dict(summary['assessment'])
+                summary['assessment']['witness']={k:v for k,v in summary['assessment']['witness'].items() if k!='demands'}
+            summary['note']='Supply a scratch JSON path for full rows and any witness demands.'
+            return json.dumps(summary,ensure_ascii=False)
         if not output:return text if len(text)<=6800 else 'Supply a scratch output path for the full solution.'
         payload=text.encode()
     if not output:raise ValueError('give a destination')
@@ -227,7 +310,7 @@ async def run(agent,mode,source='',output=''):
         with zipfile.ZipFile(io.BytesIO(payload)) as z:
             checks=probe.package(z,4)
             if set(z.namelist())!=set(items):raise ValueError('package manifest mismatch')
-    elif mode!='optimize':
+    elif mode not in ('optimize','network'):
         template=None
         if doc.get('template'):
             form=path(agent,doc['template'])
@@ -235,16 +318,16 @@ async def run(agent,mode,source='',output=''):
             template=await agent.session.read_file(form)
         payload=await asyncio.to_thread({'report':report,'drawing':drawing,'schedule':schedule}[mode],out,doc,template)
     if len(payload)>9_900_000:raise ValueError('use task Python for a delivery exceeding the read-back limit')
-    if mode=='optimize' and not out.endswith('.json'):raise ValueError('save decisions to scratch JSON')
+    if mode in ('optimize','network') and not out.endswith('.json'):raise ValueError('save decisions to scratch JSON')
     check=await agent.session.exec('test ! -e '+shlex.quote(out),10)
     if check.get('exit_code')!=0 and out not in getattr(agent,'generated',set()):
         raise ValueError('destination already occupied. Choose a new working path.')
     data,digest=await issue.deliver(agent,out,payload)
     if not hasattr(agent,'generated'):agent.generated=set()
     agent.generated.add(out)
-    if mode=='optimize':
+    if mode in ('optimize','network'):
         if json.loads(data)!=ans:raise ValueError('decision file changed')
-        checks=json.dumps({k:v for k,v in ans.items() if k not in ('values','tight')},ensure_ascii=False)
+        checks=json.dumps({k:v for k,v in ans.items() if k not in ('values','tight','links','nodes')},ensure_ascii=False)
         return f'Reopened {out}. SHA-256 {digest}. Decisions and constraints in the saved result. '+checks[:3000]
     return (f'Reopened {out} ({len(data)} bytes). SHA-256 {digest}. '+
             (checks if mode=='bundle' else 'Check physical meaning, units and quoted sources independently.'))

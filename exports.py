@@ -35,10 +35,13 @@ def schedule(raw,rows,formats=None,guide=None):
             page.cell(i,1).alignment=Alignment(wrap_text=True,vertical='center')
             page.row_dimensions[i].height=40
         page.column_dimensions['A'].width=75
+    planned={}
     for name,records in rows.items():
         sheet=book[name]
         keys=[str(c.value) for c in sheet[1]]
         if not records:raise ValueError('no entries for '+name)
+        if 'register' in name.casefold():
+            planned[name]=(tuple(keys),[])
         sheet.freeze_panes='A2'
         sheet.sheet_view.showGridLines=False
         sheet.sheet_properties.pageSetUpPr.fitToPage=True
@@ -57,6 +60,10 @@ def schedule(raw,rows,formats=None,guide=None):
                 if set(row)!=set(keys):raise ValueError('header mismatch on '+name+' '+str(set(keys)^set(row)))
                 row=[row[k] for k in keys]
             if len(row)!=len(keys):raise ValueError('bad row width on '+name)
+            if name in planned:
+                # Capture before modifying the cells. A writer can truncate a string
+                # or silently coerce a numeric-looking document name.
+                planned[name][1].append(tuple(clean(value) for value in row))
             for j,value in enumerate(row,1):
                 c=sheet.cell(i,j)
                 c.value=clean(value)
@@ -82,7 +89,23 @@ def schedule(raw,rows,formats=None,guide=None):
     stream=io.BytesIO()
     book.save(stream)
     book.close()
-    return stream.getvalue()
+    payload=stream.getvalue()
+    if planned:
+        import recordguard
+        stored=openpyxl.load_workbook(bounded_package(payload),read_only=True,data_only=False,keep_links=False)
+        try:
+            for name,(header,expected) in planned.items():
+                sheet=stored[name]
+                if sheet.sheet_state!='visible':raise ValueError('hidden requirement register')
+                def values():
+                    for row in sheet.iter_rows():
+                        if any(c.data_type in ('e','f') for c in row):
+                            raise ValueError('formula or error in literal register')
+                        yield tuple(c.value for c in row)
+                recordguard.original_table(name,header,expected,values())
+        finally:
+            stored.close()
+    return payload
 
 
 def canvas(units,layers):

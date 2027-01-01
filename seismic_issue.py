@@ -218,8 +218,44 @@ def register(rec,p,a):
     for key in sorted({r[2] for r in a.costrows}):
         rows.append((key+' installed unit cost (USD)','PROC-114','RATES',p.rates[key],
                      ', '.join(r[1] for r in a.costrows if r[2]==key),'soft'))
-    return rows
+    import document_status
+    return document_status.bind(rows,p.issued,external=('ASCE 7-22',))
 
+
+
+def load_path(p,a):
+    rows=['### Position and section checks','',
+        'Use the actual equipment coordinates from M-601. Integrate roof and wall weights '
+        'against the shape functions. Integrate the physical net roof even where the stepped '
+        'stiffness boundary differs. Use bilinear interpolation for points on active cells. At an '
+        'offset opening edge, extend the adjacent element field by at most half a cell to the '
+        'physical boundary. Signed terms transfer the short lever arm as a force couple. Confirm '
+        'edge framing and unit support in detailing. Check the '
+        'centre against the roof polygon, line midpoints and equipment schedule. For a unit couple '
+        'integrate the moment arms too. Check zero resultant and unit moment about this centre.',
+        '',
+        '|Stage|Load axis|Weight (kip)|Centre X (ft)|Centre Y (ft)|Units between nodes|Peak beam moment (kip-ft)|At station (ft)|',
+        '|---|---|---:|---:|---:|---:|---:|---:|']
+    for g in p.states:
+        factor=a.system.cf*(p.reduce if g.erect else 1.)
+        for i,(axis,phase) in enumerate(g.keys):
+            field=g.inertial[i]
+            b=g.beam_sections[2*i]
+            j=int(np.argmax(b.peak))
+            rows.append(f'|{phase}|{"XY"[axis]}|{b.total:.3f}|{field.centre[0]:.4f}|{field.centre[1]:.4f}|'
+                        f'{field.off_grid}|{factor*b.peak[j]:.2f}|{b.where[j]:.3f}|')
+    rows+=['','Stations run south to north for X load and west to east for Y load. These are '
+           'absolute flexible moments before orthogonal combinations. Integrate each strip to the '
+           'actual point loads and test both faces at each jump. Between loads, test any zero of '
+           'the shear as well. A second calculation with beam nodal equivalents checks reactions and '
+           'moments at grid lines and changes of net width. Compare membrane end resultants with '
+           'the beam. Interior peaks require the continuous calculation.']
+    if all(set(g.beam_sections)==set(g.beam_proofs) for g in p.states):
+        rows+=['','For each row, also bound the quadratic bending diagram on every loaded interval '
+               'using rational Bernstein coefficients. The bound was attained at a checked section. '
+               'This calculation agreed on both reactions, peak shear and peak moment using the '
+               'same geometry and unfactored loads. Apply the design coefficient only after that check.']
+    return '\n'.join(rows)
 
 
 def basis(p,a,review=''):
@@ -253,22 +289,37 @@ def basis(p,a,review=''):
         mask=[i for i,s in enumerate(p.segments) if s.wall==k]
         info.append(f'|{k}|{sum(len(p.segments[i].panels) for i in mask)}|{p.npanel[k]}|'
                     f'{a.joints[k][0]} × {a.joints[k][1]}|{max(a.panel[mask]):.3f}|{max(a.joint[mask]):.3f}|')
+    erection=p.states[1]
+    key=next(i for i,v in enumerate(erection.columns) if v[0]==1)
+    span=erection.beam_sections[key]
+    scale=a.system.cf*p.reduce
+    arms=erection.m.pts[:,0]
+    check=math.fsum(float(x*w) for x,w in zip(arms,erection.mass[:,key//2]))
+    if abs(span.moments[0]+check)>1.e-6 or span.moments[-1]!=0 or span.reactions[1]!=0:
+        raise ValueError('erection cantilever equilibrium')
     info+=['', '## 4. Analysis','',
            f'DAP-2 §3. Joint deformation includes the rotations at both panel edges. Condense vertical and angular '
            f'degrees of freedom onto one translation. Scale flexure and shear by the net height fraction at louvers. '
            f'Partition segments into {p.mod:g} ft nominal panels with a cut final panel. The maximum difference over '
            f'{len(p.check)} VP-1 checks was {max(c[-1] for c in p.check):.3f} units of the last printed decimal.',
            '',f'DAP-2 §§4–6 and PR-07. Use {p.step:g} ft Q4 cells with four Gauss points and centroid cut-outs. '
-           'Bars snap to the nearest grid line, plant to the nearest active node. Integrate the segment springs '
+           'Bars snap to the nearest grid line. Integrate the segment springs '
            'against the linear edge weights. Split rigid motions from distortion for the 10^7 stiffness case. '
            'The flexible beam uses actual point and distributed inertia and the net depth at both faces of each cut. '
            f'ERC-07 §§2–4 ends the temporary roof at X = {p.fasten:g} ft. Use {p.reduce:g} of the permanent '
            f'coefficient. The unsupported side is free in the model. Retain {p.brace:g} kip rakers at no more than '
            f'{p.brace_gap:g} ft to deadmen until that bay is fastened and permanent connections are complete '
            '(29 CFR 1926.704(a)). Check deadmen and release individually.',
+           '', 'Erection, transverse load on the flexible roof. The fastened footprint cantilevers east from '
+           'the west line in this idealisation. The east tip carries zero reaction and zero end moment. '
+           f'The west reaction is {span.reactions[0]*scale:.3f} kip. A separate sum of force times '
+           f'distance from the west line gives a hogging root moment of {check*scale:,.2f} kip-ft '
+           f'in magnitude, against {abs(span.moments[0])*scale:,.2f} from the integrated shears. '
+           'Confirm that the temporary west connection and returns can develop that restraint. '
+           'The beam assumption alone cannot establish rotational fixity.',
            '', f'Maximum absolute equilibrium residual {a.error:.2e} kip before taking absolute envelopes. '
            'Each model balances independently. Maxima across cases or models are not simultaneous loads.',
-           '', '## 5. Diaphragm and wall forces','',
+           '',load_path(p,a),'',seismic.limit_note(p,a),'', '## 5. Diaphragm and wall forces','',
            f'SDC-02 §5 selects ASCE 7-22 §§12.10.1 and 12.10.2. Clip Cs to [0.2,0.4] SDS Ie. '
            f'The resulting roof coefficient is {sys.cf:.6g}. Transverse walls contribute to the roof load. '
            'Parallel walls carry their own inertia. WALL_FORCES lists roof reactions. For panel checks add the '
@@ -324,22 +375,30 @@ def basis(p,a,review=''):
     return '\n'.join(info)+'\n'
 
 
+def view_dimensions(p):
+    pitch=p.width+216
+    spacing=min(6.4,(p.depth+2-51)/max(len(p.lines)-1,1))
+    if spacing<3.6:raise ValueError('steel schedule needs another column')
+    return pitch,spacing
+
+
 def plan(rec,p,a):
     import shapely
     d=dxf(rec.raw('diaphragm_plan'))
     d.units=2
     m=d.modelspace()
+    pitch,spacing=view_dimensions(p)
     for e in list(m):m.delete_entity(e)
     for k,color in [('GRID',8),('CHORD',2),('COLLECTOR',1),('WALL_FORCE',3),('DIAPHRAGM_SHEAR',4),
                     ('DECK_ZONE',5),('TITLE',7),('OPENING',9),('NOTE',7)]:
         d.layers.get(k).color=color
     for axis in (0,1):
-        offset=axis*(p.width+184)
+        offset=axis*pitch
         def label(layer,t,x,y,h=2.1,centre=True):caption(m,layer,t,x+offset,y,h,centre)
         def line(layer,x,y):m.add_line(np.array(x)+[offset,0],np.array(y)+[offset,0],dxfattribs={'layer':layer})
         def rect(layer,x,y,u,v):outline(m,layer,offset+x,y,offset+u,v)
         w,h=p.width,p.depth
-        rect('TITLE',-34,-39,w+137,h+48)
+        rect('TITLE',-34,-39,w+158,h+48)
         label('TITLE',('01   E-W   /   +X','02   N-S   /   +Y')[axis]+'     SEISMIC ROOF   |   BUILDING B',-24,h+35,4,False)
         label('TITLE','REV A    |    LRFD    |    FT, KIP, PLF    |    CALCULATION ISSUE',w+21,h+36,2,False)
         label('DIAPHRAGM_SHEAR',f'w_px = {1000*p.wpx[axis]*a.system.cf/p.span[axis]:.2f} plf'
@@ -374,7 +433,7 @@ def plan(rec,p,a):
             if name.startswith('DR-'):shift[1-member.axis]=2.4 if member.cross>0 else -2.4
             line(layer,np.asarray(member.start)+shift,np.asarray(member.end)+shift)
             force=a.axial_amp[i]*max(a.axial[i,cols])
-            label(layer,f'{name}   /   {a.sections[i]}   /   {force:.2f} kip',x,h+2-6.4*i,2.25,False)
+            label(layer,f'{name}   /   {a.sections[i]}   /   {force:.2f} kip',x,h+2-spacing*i,2.25,False)
             c=np.asarray(member.midpoint())+shift
             if name.startswith('DR-') or name.startswith('OP-'):
                 c[1-member.axis]+=3.8 if not member.axis else 6
@@ -407,6 +466,10 @@ def replay(archive,p):
     joints={k:(r['joint_connector'],r['connectors_per_joint']) for k,r in design['wall_lines'].items()}
     z=seismic.evaluate(p,p.systems[design['sfrs']],pat,bars,joints)
     if choices(p,z)!=design:raise ValueError('decision replay')
+    if seismic.limit_note(p,z) not in pack['design_basis.md'].decode('utf-8-sig'):
+        raise ValueError('signed reaction comparison')
+    if load_path(p,z) not in pack['design_basis.md'].decode('utf-8-sig'):
+        raise ValueError('equipment and beam evidence')
     data=sheets(pack['seismic_calculations.xlsx'])
     for k,expected in tables(p,z).items():
         if len(data[k])!=len(expected)+1:raise ValueError('schedule length')
@@ -414,8 +477,7 @@ def replay(archive,p):
             for x,y in zip(actual,row,strict=True):
                 if x!=y and (isinstance(y,str) or not math.isclose(x,y,abs_tol=1.e-6)):
                     raise ValueError(f'export mismatch {k} {x} {y}')
-    texts=[r.dxf.text for r in dxf(pack['diaphragm_plan.dxf']).modelspace().query('TEXT')]
-    if len([v for v in texts if v.startswith('w_px')])!=2:raise ValueError('plan load labels')
-    for key in p.zones:
-        if sum(v.startswith(key+'   /   ') for v in texts)!=2:raise ValueError('plan zone')
+    import plan_audit
+    model=dxf(pack['diaphragm_plan.dxf'])
+    z.check_labels=plan_audit.seismic(model,p,z,*view_dimensions(p))
     return z

@@ -3,6 +3,7 @@ import math
 from functools import lru_cache
 from types import SimpleNamespace as Record
 import numpy as np
+from bearing_review import selection
 
 
 def effective(p,a,depth,gwt):
@@ -22,8 +23,10 @@ def capacity(p,pad,a,b,l,d,water_depth=None):
     gamma=np.array([s.wt for s in soil])[layer]
     groundwater=pad.gwt if water_depth is None else water_depth
     surcharge=effective(p,a,d,groundwater)
-    # Use the bearing stratum for the weight term and a linear water correction over B.
-    gamma=(gamma-p.water*np.clip(1+(d-groundwater)/b,0,1))/1000
+    # Average the logged effective weight from D to D+B. Do not rely on any
+    # increase in unit weight below the bearing stratum for the design value.
+    average=(effective(p,a,d+b,groundwater)-surcharge)/b
+    gamma=np.minimum(average,(gamma-p.water*np.clip(1+(d-groundwater)/b,0,1))/1000)
     ratio=b/l
     nq=np.exp(np.pi*np.tan(phi))*np.tan(np.pi/4+phi/2)**2
     nc=(nq-1)/np.tan(phi)
@@ -118,7 +121,7 @@ def plan_grid(p,pad,a,maxwidth=372):
         seasonal=capacity(p,pad,a,b,l,d,wet)[0]
         admissible=np.minimum(admissible,seasonal)
     q=a.service/(b*l)
-    bound=np.min(admissible,axis=0)
+    bound=selection(p,admissible)
     mask=(bound>=q)&(ht<=D)&np.isfinite(rho)
     separation=getattr(p,'separation',0.)
     if separation>0:
@@ -311,12 +314,19 @@ def best(p,pad,grids,improved):
     options=[]
     for d in sorted(set.intersection(*(set(g.by_depth) for g in grids))):
         floor=0
+        first_pier=math.inf
         for g in grids:
             choices=g.by_depth[d] if improved else g.by_depth[d][:1]
             low=[v[-1].min() for v in choices if v is not None and len(v[0])]
             if not low:break
             floor+=min(low)
+            if improved and choices[1] is not None and len(choices[1][0]):
+                first_pier=min(first_pier,float(choices[1][-1].min()-min(low)))
         else:
+            if improved:
+                # The relaxed problem still requires at least one treated unit.
+                if not math.isfinite(first_pier):continue
+                floor+=first_pier
             pumping=math.ceil(max(0,d/12-pad.gwt)*p.pump)
             fixed=pumping*p.dewater+int(improved)*p.modtest
             options.append((float(floor+fixed),int(d),pumping,fixed))
@@ -392,7 +402,8 @@ def audit_margins(p,choice,season,separation,radius):
         for r in group.items:
             i=r.idx
             b,l,d=[v[i]/12 for v in (r.grid.B,r.grid.L,r.grid.D)]
-            bound=capacity(p,pad,r.a,b,l,d,max(0,pad.gwt-season))[0].min()
+            check=capacity(p,pad,r.a,b,l,d,max(0,pad.gwt-season))[0]
+            bound=min(float(selection(p,check)),float(r.grid.bound[i]))
             water=max(water,float(r.grid.q[i]/bound))
             close+=int(min(abs(d-r.a.first),abs(d-r.a.second))<=separation)
             total=max(total,(1+radius)*r.settlement/p.total)

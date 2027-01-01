@@ -9,7 +9,8 @@ import numpy as np
 from cables import COPPER, egc, fitting, heat, limit, sizes, tray, voltage,thermal_headroom
 from exports import canvas, caption, drawing, outline, schedule
 from issue import bundle, reopen
-from recordset import drawing_text, sheets, plain
+from recordset import dxf, sheets, plain
+import drawing_guard
 
 WIRE=('circuit description from to install_class length_ft sets size material egc_size '
       'raceway_trade_in duct_ids design_current_a corrected_ampacity_a vd_load_a vd_pct '
@@ -480,6 +481,26 @@ def narrative(rec,p,sol,front,costs,check=None):
             'soil properties and voltage calculation fixed. It does not authorize an increase in demand.',
             '| Circuit | Mutual rise K | Neighbour current factor at limit |\n|---|---:|---:|\n'+'\n'.join(
                 f'| {key} | {sol.plan[key].rise:.4f} | {cap:.5f} |' for cap,key in sorted(margins))])
+    if hasattr(sol,'extra'):
+        fraction,tight,alt=sol.extra
+        head,k=min((o.amp*o.sets-o.line.current,key) for key,o in sol.plan.items())
+        o=sol.plan[k]
+        text.extend(['## Cost of a capacity margin',
+            f'The smallest current allowance occurs at {k}. The corrected rating of '
+            f'{o.amp:.5f} A times {o.sets} set(s) leaves {head:.5f} A above the design current '
+            f'of {o.line.current:.5f} A. A zero allowance meets an inclusive threshold exactly. '
+            f'For sensitivity only, require {100*fraction:g}% additional ampacity on every circuit. '
+            'Keep operating loads, voltage calculations and minimum grounding basis fixed. '
+            'Any actual load increase needs a new thermal and voltage study. '
+            'The constraint changes eligibility for '+', '.join(sorted(tight))+'.'])
+        if alt is None:
+            text.append('No complete alternate purchase was found at this margin.')
+        else:
+            revised=[k for k,o in sol.plan.items() if (o.phase,o.sets)!=(alt.plan[k].phase,alt.plan[k].sets)]
+            difference=alt.cost-sol.cost
+            text.append(f'The alternate purchase costs USD {alt.cost:,.2f} '
+                        f'({difference:+,.2f} USD relative to the issued order). '
+                        'Phase selection or set count changes at '+', '.join(sorted(revised))+'.')
     if check:text.extend(['## Sensitivity check',check])
     return '\n\n'.join(text)+'\n'
 
@@ -495,7 +516,28 @@ def issue(rec,p,sol,check=''):
        'constraint_register.xlsx':workbook({'Register':(REGISTER,register(rec,p,sol))})})
 
 
+def check_layout(raw,rows,project):
+    doc=dxf(raw)
+    if doc.units!=4:raise ValueError('schedule drawing units')
+    marks=list(drawing_guard.text_anchors(doc,{'E-HEAD','E-SCHD','E-SOURCE'}))
+    if not any(project in t and 'E-621' in t for _,_,t in marks):raise ValueError('title block')
+    labels={'ID':'circuit','From':'from','To':'to','Phase':'size','Mat':'material',
+            'EGC':'egc_size','Ducts':'duct_ids'}
+    numbers={'ft':'length_ft','Sets':'sets','A-design':'design_current_a','A/set':'corrected_ampacity_a',
+             'A-drop':'vd_load_a','%VD':'vd_pct','%cum':'cumulative_vd_pct','C':'ambient_c','CCC':'ccc',
+             'A-trip':'ocpd_a','V':'system_voltage_v','Ph':'phases','PF':'power_factor',
+             'R75':'r_ohm_per_kft','X':'x_ohm_per_kft','Vdrop':'drop_v'}
+    return drawing_guard.schedule(marks,rows,'ID',labels,numbers)
+
+
 def replay(data,p):
+    from balance import reconcile
+    columns=dict(n=['sets','1'],rating=['corrected_ampacity_a','A','5e-8'],
+                 demand=['design_current_a','A','5e-8'])
+    spec=dict(file='issued.zip',member='wire_schedule.csv',by=['circuit'],columns=columns)
+    test=dict(mode='equation',inputs=[spec],left='rating*n',right='demand',unit='A',sense='>=',tolerance=0)
+    margin=reconcile(test,{'issued.zip':data})
+    if margin['violated']:raise ValueError('printed schedule falls short of its demand')
     files=reopen(data)
     doc=json.JSONDecoder().raw_decode(files['design_basis.md'].decode().split('\n',1)[1])[0]
     calc=sheets(files['calc_book.xlsx'])
@@ -513,8 +555,7 @@ def replay(data,p):
     rows=files['wire_schedule.csv']
     if len(rows)!=len(p.lines) or set(r['circuit'] for r in rows)!=set(p.lines):
         raise ValueError('circuit census')
-    dwg=drawing_text(files['E-621_wire_schedule.dxf'])
-    if not any(p.project in t and 'E-621' in t for t in dwg):raise ValueError('title block')
+    check_layout(files['E-621_wire_schedule.dxf'],rows,p.project)
     tray_n=0
     tray_od=0
     large=set()
@@ -531,7 +572,6 @@ def replay(data,p):
         g=p.catalog['CU',row['egc_size']]
         if list(row)!=WIRE or not 1<=n<=c.sets or w.area>c.largest or row['from']!=c.start or row['to']!=c.end:
             raise ValueError('route or lugs')
-        if dwg[dwg.index(k)+7]!=w.size:raise ValueError('sheet mismatch')
         if w.area>p.catalog['CU','1'].area:large.add(w.size)
         race=float(row['raceway_trade_in'] or 0)
         if race!=fitting(p,c,w,g):raise ValueError('raceway')
@@ -598,7 +638,9 @@ def replay(data,p):
     if max(abs(rise_max-copy['mutual_heating_rise_k']) for copy in (front,doc))>1e-5:
         raise ValueError('mutual heat')
     return dict(lines=len(rows),cost=round(float(price.sum()),2),feet=feet,peak=float(rise_max),
-                voltage=min(vd_slack),ampacity=min(thermal_slack),register=len(register)-1)
+                voltage=min(vd_slack),ampacity=min(thermal_slack),register=len(register)-1,
+                rounding_screen=dict(robust=margin['certified'],review=margin['unresolved'],
+                                     worst=margin['key'],allowance_A=margin['margin_bounds']))
 
 
 def sensitivity(p,sol,choice):

@@ -10,6 +10,7 @@ from docx.shared import Pt,Inches,RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH as Align
 
 from recordset import bounded_package,plain,word
+import wordguard
 
 
 @dataclass
@@ -26,6 +27,7 @@ class Memo:
     authority:str=''
     review_questions:list=field(default_factory=list)
     fixed_review:bool=False
+    uses_numbered_form:bool=False
 
     def add(self,heading,*blocks):
         if not plain(heading) or not blocks:
@@ -34,7 +36,10 @@ class Memo:
 
     def cite(self,name):
         if name not in self.sources:
-            self.sources[name]='R'+str(len(self.sources)+1)
+            used=set(self.sources.values())
+            n=1
+            while 'R'+str(n) in used:n+=1
+            self.sources[name]='R'+str(n)
         return '['+self.sources[name]+']'
 
 
@@ -65,6 +70,11 @@ def style_run(r,size,bold=False,color='203044'):
     return r
 
 
+def settings_block(txt):
+    rows=clean(txt).splitlines()
+    return 3<=len(rows)<=24 and all(re.fullmatch(r'[A-Za-z]\w*\s+[-+.\w]+;',q) for q in rows)
+
+
 def line(d,txt,size=11,bold=False,color='203044',gap=5,keep=False,before=0):
     p=d.add_paragraph()
     fmt=p.paragraph_format
@@ -72,7 +82,13 @@ def line(d,txt,size=11,bold=False,color='203044',gap=5,keep=False,before=0):
     fmt.line_spacing=1.09
     fmt.keep_with_next=keep
     fmt.widow_control=True
-    style_run(p.add_run(clean(txt)),size,bold,color)
+    run=p.add_run(clean(txt))
+    style_run(run,size,bold,color)
+    if settings_block(txt):
+        fmt.keep_together=True
+        fmt.left_indent=Pt(12)
+        run.font.name='Consolas'
+        run.font.size=Pt(9.5)
     return p
 
 
@@ -226,6 +242,7 @@ def report_form(m,template,marks):
 
 def render(m,template=None,updates=None):
     marks=numbered(template) if template else None
+    m.uses_numbered_form=bool(marks)
     if marks:
         d=report_form(m,template,marks)
     elif template:
@@ -264,6 +281,7 @@ def render(m,template=None,updates=None):
         line(d,heading,13,True,'005E60',gap=4,before=9,keep=True)
         for block in parts:
             if isinstance(block,Grid):grid(d,block)
+            elif settings_block(block):line(d,block)
             else:
                 for p in re.split(r'\n+',clean(block)):
                     if p.strip():line(d,p)
@@ -279,6 +297,9 @@ def render(m,template=None,updates=None):
 
 def verify(data,m):
     content=plain(word(data))
+    actual=Document(bounded_package(data))
+    wanted=wordguard.ordered(m,Grid,source_lines(m),m.uses_numbered_form,settings_block)
+    wordguard.require(wanted,wordguard.scan(actual.iter_inner_content()),m.sources.values())
     # Templates retain their own headings. Check actual paragraphs even where a
     # calculation doubles as the basis or a decision moved to the conclusion.
     required=[m.title]+list(m.anchors)+list(m.sources)

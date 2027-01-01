@@ -212,7 +212,9 @@ def geometry(rec,p):
     p.intake=[Point(tuple(q.dxf.center)[:2]) for q in m.query('CIRCLE[layer=="M-EQPM-INTK"]')]
     def zones(space,layer):
         for poly in space.query('LWPOLYLINE[layer=="'+layer+'"]'):
+            if any(pt[0] for pt in poly.get_points('b')):raise ValueError('curved roof edge')
             g=Polygon(poly.get_points('xy'))
+            if not g.is_valid or g.area<=0:raise ValueError('invalid roof polygon')
             texts=[q.dxf.text for q in space.query('TEXT[layer=="'+layer+'"]') if g.contains(Point(tuple(q.dxf.insert)[:2]))]
             yield g,plain(' '.join(texts))
     for g,t in zones(m,'M-EQPM-ZONE'):
@@ -412,8 +414,10 @@ def fits(p,q,c,n):
             loc.append(sorted(coords))
         targets.update((x,y,x+w,y+h) for x,y in itertools.product(*loc))
     rect=[]
+    rectangular=q.zone.equals(box(*q.zone.bounds))
     for bounds in sorted(targets,key=lambda b:(b[1],b[0],b[2])):
         g=box(*bounds)
+        if not rectangular and (not q.zone.covers(g) or q.zone.boundary.distance(g)<gap-1.e-8):continue
         lim=max((lim for f,lim in valid if f.covers(g)),default=0.)
         if lim>0 and all(g.distance(d)>=p.space-1e-8 for d in p.intake):rect.append((g,lim))
     if len(rect)<n:return

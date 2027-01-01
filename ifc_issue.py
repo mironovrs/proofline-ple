@@ -58,7 +58,7 @@ def build(design):
         props=[]
         for key,value in values.items():
             val=('IfcBoolean' if type(value)==bool else 'IfcInteger' if type(value)==int else
-                 'IfcReal' if type(value)==float else 'IfcLabel')
+                 'IfcReal' if type(value)==float else 'IfcText' if len(value)>255 else 'IfcLabel')
             props.append(new('IfcPropertySingleValue',key,None,new(val,value),None))
         pset=new('IfcPropertySet',GlobalId=guid(tag+'/pset'),Name='Pset_DCM_'+kind,HasProperties=props)
         new('IfcRelDefinesByProperties',GlobalId=guid(tag+'/defines'),RelatedObjects=[elt],

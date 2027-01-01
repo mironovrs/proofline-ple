@@ -183,42 +183,42 @@ def register(p,results=()):
     rule('4.1','Aerial limits','Outside industrial and crane areas only, buried equipment leads','OH')
     rule('4.2','Primary underground runs','Concrete encasement, exclude direct burial and unencased PVC')
     rule('4.3','Restricted pavement and water','No open cuts on protected drives, roads or channel')
-    rule('4.3','Pavement reinstatement','Reinforce concrete and extend 5 ft beyond paving')
-    rule('4.3','Directional bore extent','Local crossings only, limit extra length to 50 ft per side','HDD')
-    rule('4.4','Separate opposing bus routes','20 ft minimum subject to 50 ft fence and wall exceptions')
+    rule('4.3','Pavement reinstatement',f'Reinforce concrete and extend {p.site.pave_ext:g} ft beyond paving')
+    rule('4.3','Directional bore extent',f'Local crossings only, limit extra length to {p.site.bore_ext:g} ft per side','HDD')
+    rule('4.4','Separate opposing bus routes',f'{p.site.separate:g} ft minimum subject to {p.site.exception:g} ft fence and wall exceptions')
     rule('4.4','Separate structures','No shared bank or access structure across opposite buses')
-    rule('4.5','Rail method','Jack rigid steel through 50 ft, use sleeve for longer crossing','Rail')
-    rule('4.5','Rail extent','Measure crossing up to 12 ft beyond each outer rail','Rail')
-    rule('4.5','Rail vertical datum','Minimum 50 in to rail top, rail top 8 in above grade','Rail')
+    rule('4.5','Rail method',f'Jack rigid steel through {p.site.jack_length:g} ft, use sleeve for longer crossing','Rail')
+    rule('4.5','Rail extent',f'Measure crossing up to {p.site.rail_margin:g} ft beyond each outer rail','Rail')
+    rule('4.5','Rail vertical datum',f'Minimum {p.site.rail_cover:g} in to rail top, rail top {p.site.rail_height:g} in above grade','Rail')
     rule('4.6','Soil selection','Nearest boring along each run, lowest ampacity governs')
     rule('4.6','Bank grouping','Count occupied ducts only')
     rule('4.6','Ground ambient',f'{p.ambient:g} C')
     rule('4.6','Air ambient',f'{p.outside:g} C','OH and interior')
-    rule('4.6','Trenchless exclusion','At most 25% of underground length in total')
-    rule('4.7','SDR 11 cover','48 in under paving, 120 in elsewhere subject to 10 ft end exception','HDD')
-    rule('4.8','Duct and envelope','EB-20 at least 5 in, spacing and concrete cover 3 in','CEDB')
+    rule('4.6','Trenchless exclusion',f'At most {p.site.omit_pct:g}% of underground length in total')
+    rule('4.7','SDR 11 cover',f'{p.site.pave_cover:g} in under paving, {p.site.other_cover:g} in elsewhere subject to {p.site.bore_end:g} ft end exception','HDD')
+    rule('4.8','Duct and envelope',f'EB-20 at least {p.site.duct_min:g} in, duct spacing {p.site.duct_gap:g} in, encasement cover {p.site.duct_veil:g} in','CEDB')
     rule('4.8','Ground path','One bare 4/0 Cu along each bank','CEDB')
     for size,span in p.spans.items():
         rule('4.9','Maximum span for '+size+' ACSR',f'{span} ft','OH')
-    rule('4.9','Pole offsets','25 ft from buildings, 6 ft from pavement, no rail or channel buffer','OH')
-    rule('4.9','Pole heights','45 ft ordinary, 50 ft both sides of a road','OH')
+    rule('4.9','Pole offsets',f'{p.site.pole_build:g} ft from buildings, {p.site.pole_setback:g} ft from pavement, no rail or channel buffer','OH')
+    rule('4.9','Pole heights',f'{p.site.pole:g} ft ordinary, {p.site.pole_road:g} ft both sides of a road','OH')
     rule('4.9','Guys','Risers are guyed dead ends, straight spans between risers','OH')
-    rule('4.10','Directional changes','25 ft field sweep and tangent allowance','Underground')
+    rule('4.10','Directional changes',f'{p.site.sweep:g} ft field sweep and tangent allowance','Underground')
     rule('4.10','Access locations','Keep clear of paving and meet service setbacks','Underground')
-    rule('4.11','Pull ends','Check both directions, 36 in equipment and riser elbows','Pulls')
+    rule('4.11','Pull ends',f'Check both directions, {p.site.vertical:g} in equipment and riser elbows','Pulls')
     rule('4.11','Product limits','Use approved data for tension and sidewall pressure','Pulls')
     rule('4.12','Soil class','Least stable layer to excavation bottom, submerged and granular classified C')
-    rule('4.12','Excavation protection','Shield from 5 ft including 8 ft manhole excavations')
+    rule('4.12','Excavation protection',f'Shield from {p.site.protect_at:g} ft including {p.site.pit:g} ft manhole excavations')
     rule('4.12','Groundwater','Dewater below measured water surface')
-    rule('4.13','Utility clearance','5 ft parallel clearance and 12 in vertically at crossings')
-    rule('4.14','Retained root radius','One foot per inch DBH. Exclude open excavation.')
-    rule('5.1','Overhead space','Tray needs 18 in, rigid conduit 6 in','Interior')
-    rule('5.1','Restricted room','10 ft exclusion from secure room walls','Interior')
-    rule('5.1','Equipment transitions','7 ft rise at each terminal','Interior')
+    rule('4.13','Utility clearance',f'{p.site.along:g} ft parallel clearance and {p.site.across:g} in vertically at crossings')
+    rule('4.14','Retained root radius',f'{p.site.root:g} ft per inch DBH. Exclude open excavation.')
+    rule('5.1','Overhead space',f'Tray needs {p.site.tray_clear:g} in, rigid conduit {p.site.rigid_clear:g} in','Interior')
+    rule('5.1','Restricted room',f'{p.site.secure:g} ft exclusion from secure room walls','Interior')
+    rule('5.1','Equipment transitions',f'{p.site.rise:g} ft rise at each terminal','Interior')
     rule('5.2','Penetrations','Firestop rigid conduits at all rated walls','Interior')
-    rule('5.3','Support spacing','6 ft tray, 10 ft rigid','Interior')
-    rule('5.3','Brace spacing','Transverse 40 ft, longitudinal 80 ft','Interior')
-    rule('5.3','Pull limit','270 degrees between pull points','Interior')
+    rule('5.3','Support spacing',f'{p.site.tray_support:g} ft tray, {p.site.rigid_support:g} ft rigid','Interior')
+    rule('5.3','Brace spacing',f'Transverse {p.site.lateral:g} ft, longitudinal {p.site.longitudinal:g} ft','Interior')
+    rule('5.3','Pull limit',f'{p.site.turn_total:g} degrees between pull points','Interior')
     add(std,'3-11.2.1','Concrete protection','Provide encasement at primary voltage','CEDB')
     add(std,'3-11.2.2','Spare allowance','At least one duct, at least one third empty','CEDB')
     add(std,'3-11.5.5','Structure setbacks','Use service-specific clearances','Underground')
@@ -383,10 +383,62 @@ def packet(p,results,check=''):
             components=[(f'=SUM(Takeoff!{letter}{start}:{letter}{end})',value) for letter,value in zip('FGHIJ',d.money)]
             table['Alternatives'].append([job.id,d.kind,truth(d.ok),d.clause,d.length,
                                        *components,*formulae(index,d.ledger,d.length),truth(d.chosen)])
+    if len(issued)==len(p.jobs):
+        import pull_audit
+        lines.extend(pull_note(pull_audit.recheck(p,table)))
     return bundle({BOOK:build(table),REPORT:'\n'.join(lines)})
 
 
-def replay(data,rec):
+def tolerance_note(receipts):
+    a=receipts[0].get('allowance')
+    if not a:
+        return ['A common manufacturing allowance for diameter and weight could not be confirmed. '
+                'Check the actual reel data before setting the pulling direction.','']
+    rows=[]
+    for r in receipts:
+        q=r['allowance']
+        numbers='—|—' if q['tension'] is None else f'{q["tension"]:.2f}|{q["side"]:.2f}'
+        fill=f'{q["fill"]:.2f}%' if q['fill'] else '—'
+        jam=f' at OD ×{q["jam_at"]:.5f}' if q['jam_at'] is not None else ''
+        rows.append(f'|{r["id"]}|{fill}|{numbers}|{q["status"]}{jam}|{q["direction"]}|')
+    return ['### Reel tolerance check','',
+        f'The data sheet allows ±{a["od_tol"]:.3%} on nominal outside diameter and '
+        f'±{a["weight_tol"]:.3%} on nominal weight. Apply a common diameter to all three conductors '
+        'and vary their total weight independently. Hold the selected route, radii, feed and friction fixed.',
+        '', '|Pull|Max duct fill|Max lb|Max lb/ft|Capacity and geometry|Lower tension direction|',
+        '|---|---:|---:|---:|---|---|',*rows,'',
+        'Screen every diameter ratio in the interval for jamming. Withhold forces where any ratio '
+        'can jam or exceed fill. On each admissible branch the correction and bearing factors increase '
+        'with diameter, so both peak loads occur at the largest diameter and weight for the scheduled pull. '
+        'The direction check cancels the common feed term and compares opposing bounds on the remaining '
+        'drag over successively smaller diameter intervals. Recheck unresolved or reversing directions '
+        'and all flagged limits using actual reel measurements before pulling. A mixed lot of different '
+        'diameters requires a separate study.','']
+
+
+def pull_note(receipts):
+    q=min(receipts,key=lambda r:r['friction_safe'])
+    first=q['friction_safe']
+    floor=math.floor(10000*(first-1))/100
+    bracket=(f'First exceedance for {q["id"]} lies between +{floor:.2f}% and '
+             f'+{math.ceil(10000*(q["friction_hi"]-1))/100:.2f}%.' if q['friction_hi'] is not None
+             else f'No exceedance up to +{floor:.2f}% in the tested range.')
+    return ['', '## Pulling reserve', '',
+            'Repeat the calculation from the issued segment coordinates, pull breaks and radii. '
+            'Sum each straight drag and reel force after multiplying by all subsequent bend factors. '
+            'Check bearing pressure at the exit of each bend. The opposite tension uses the same path reversed.',
+            '', '|Pull|Selected lb|Opposite lb|Max lb/ft|Peak use|Friction multiplier¹|',
+            '|---|---:|---:|---:|---:|---:|',
+            *[f'|{r["id"]}|{r["tension_lb"]:.2f}|{r["other_lb"]:.2f}|{r["side_lb_ft"]:.2f}|'
+              f'{r["use"]:.2%}|≥ {math.floor(r["friction_safe"]*10000)/10000:.4f}|' for r in receipts],
+            '', '¹ Scale every dynamic friction coefficient together while holding the selected direction, '
+            'reel tension, weights and geometry fixed. Bisection stops at twice the specified coefficients. '
+            'Peak use is the larger of the pulling-eye and bearing-pressure ratios under nominal friction. '
+            +bracket+' Confirm lubrication, bend details and feed conditions with the installer before release. '
+            'The sensitivity describes the stated horizontal pull model only.','',*tolerance_note(receipts)]
+
+
+def replay(data,rec,p=None):
     from cell_check import estimate_replay
     docs=reopen(data)
     tables=sheets(docs[BOOK])
@@ -434,6 +486,10 @@ def replay(data,rec):
         if abs(pulling-sum(x.length for k,x in route if k!='OH'))>.001:raise ValueError('pull length')
         if j.id.encode() not in docs[REPORT]:raise ValueError('missing report section')
     count=estimate_replay(docs[BOOK],tables)
+    if p is not None:
+        import pull_audit
+        notes='\n'.join(pull_note(pull_audit.recheck(p,tables)))
+        if notes not in docs[REPORT].decode('utf-8-sig'):raise ValueError('pull summary changed')
     return dict(items=len(jobs),methods=len(ledger),lines=len(tables['Takeoff'])-1,formulas=count,
                 total=round(total,2),findings=len(tables['Findings'])-1)
 

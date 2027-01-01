@@ -55,12 +55,15 @@ def evaluate(rec,request):
         letter=[q for q in rec.items if q.path.count('/')==2 and re.search(r'\.(pdf|docx)$',q.name,re.I)
                 and not re.search('template|blank',q.name,re.I)]
     excerpt=''
+    ref=''
     for f in letter:
         if f.path not in rec.files:continue
         txt=rec.text(f)
         if re.search('shoring|'+re.escape(key),txt,re.I):
-            m.cite(f.name)
-            excerpt+=txt+'\n'
+            label=m.cite(f.name)
+            if key.lower() in (f.name+' '+txt).lower():
+                excerpt+=txt+'\n'
+                ref=label
     scope=plain(report)
     formation=numeric(r'Subgrade elevation: El\. ([\d.]+)\.',plain(plan))
     toe=numeric(r'Elev_toe El\. ([\d.]+) ft',v)
@@ -98,7 +101,21 @@ def evaluate(rec,request):
           f'[R1] §§1–3 and [R7] give a {length:g} ft × {width:g} ft pit ({area:,.0f} ft², perimeter '
           f'{per:g} ft), cut {h:g} ft from El. {formation+h:g} ft to {formation:g} ft. Prior toe '
           f'{toe:g} ft gives {formation-toe:g} ft embedment but stops {toe-base:g} ft above the aquifer.')
-    if excerpt:
+    current=''
+    if excerpt and ref:
+        import wall_note
+        # A partial revision is insufficient for the coupled calculation.
+        # Collect in a separate memo so half a check never appears complete.
+        trial=Memo(m.title)
+        try:
+            current=wall_note.add(trial,excerpt,wall,ref,formation,base,clay,water,head,
+                                  max(deep),minimum,factor,area)
+        except (ValueError,ArithmeticError):
+            pass
+        else:
+            m.sections.extend(trial.sections)
+            m.fixed_review=True
+    if excerpt and not current:
         m.review_questions.append(('Supplement review',excerpt[:19000],
             'Read the supplemental letter as the current design. State the revised values and trace the '
             'new water assumptions, calculations, retained checks, omissions, limits of certification and '
@@ -140,9 +157,11 @@ def evaluate(rec,request):
         f'({head-p["max_head"]:.2f} ft reduction). With {factor:g}W, El. {f["max_head"]:.2f} ft '
         f'({head-f["max_head"]:.2f} ft reduction). These screen relief demands only. Verify effective '
         'stress, seepage gradients, piping, drawdown settlement and loss of power independently.')
-    pressure(m,v,water,formation,toe,anchor,base,head,shallow)
+    if not current:
+        pressure(m,v,water,formation,toe,anchor,base,head,shallow)
     existing(m,plain(plan),plain(join),driven,formation,area)
     m.decision=(f'OPEN  /  RETURN FOR REVISION. Do not release excavation for {start}. '
+        +(current+' ' if current else '')+
         f'Obtain coordinated sealed corrections from {prep}, a separate contractor groundwater plan '
         'and written acceptance of the permanent-works sequence by the structural engineer of record. '
         'Defer the start until written verification and all pre-excavation checks are complete.')

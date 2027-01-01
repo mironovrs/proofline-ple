@@ -5,16 +5,11 @@ from types import SimpleNamespace
 import re,io,csv,math
 from defusedxml.ElementTree import fromstring
 from recordset import plain,numeric,number,lookup
+import pageviews,plot_tokens
 
 
 def rows(rec,pat):
     return list(csv.DictReader([s for s in rec.text(pat).strip().splitlines() if s.strip()]))
-
-
-def coordinate(matrix,point):
-    x,y=point
-    a,b,c,d,e,f=matrix
-    return (a*x+c*y+e,b*x+d*y+f)
 
 
 def measure(sheet,rec,record):
@@ -25,38 +20,26 @@ def measure(sheet,rec,record):
     if len(pdf.pages)!=1:raise ValueError('expect single-sheet plots')
     page=pdf.pages[0]
     points=[]
+    rectangles=[]
     def visit(s,cm,tm,font,size):
-        if s.strip():points.append((plain(s),coordinate(cm,tm[4:6])))
-    page.extract_text(visitor_text=visit)
-    start=next(i for i,(s,pt) in enumerate(points) if s.startswith('STATUS:'))
-    blocks={}
-    current=None
-    for i in range(start,len(points)):
-        line,pt=points[i]
-        if line.startswith('SCALE:'):
-            current=points[i-2][0]
-            if not re.fullmatch(r'[A-Z0-9]{1,3}',current) or current in blocks:raise ValueError('view key')
-            blocks[current]=SimpleNamespace(xy=points[i-2][1],title=points[i-1][0],refs=[])
-        if current and line in {'DETA','SECT','ELEV','ENLA','PLAN'}:
-            name=points[i-1][0]
-            detail=points[i-2][0]
-            blocks[current].refs.append((name,detail,line))
-    if not blocks:raise ValueError('missing anchors')
+        if s.strip():
+            token=plot_tokens.transform(plain(s),cm,tm,size)
+            if token:points.append(token)
+    def drawing(op,args,cm,tm):
+        if op==b're':
+            frame=pageviews.outline(cm,args)
+            if frame:rectangles.append(frame)
+    page.extract_text(visitor_text=visit,visitor_operand_before=drawing)
+    blocks=plot_tokens.read(points,rectangles)
+    frames={k:v.frame for k,v in blocks.items()}
     marks=[]
     for ann in page.annotations or []:
         q=ann.get_object()
         code=str(q.get('/NM',''))
         if not re.fullmatch(r'MK-[\w-]+',code):continue
-        x1,y1,x2,y2=map(float,q['/Rect'])
-        x,y=(x1+x2)/2,(y1+y2)/2
-        eligible=[k for k,v in blocks.items() if v.xy[0]<=x+12 and v.xy[1]<=y+12]
-        if not eligible:raise ValueError('no enclosing drawing block')
-        view=min(eligible,key=lambda v:math.dist(blocks[v].xy,(x,y)))
-        color=q.get('/C',[])
-        if len(color)!=3:raise ValueError('RGB review colors expected')
-        kind=['DELETION','ADDITION','CLARIFICATION'][max(range(3),key=lambda j:float(color[j]))]
-        left,bot,right,top=map(float,q.get('/RD',[0]*4))
-        area=round((abs(x2-x1)-left-right)/72*(abs(y2-y1)-bot-top)/72,5)
+        bounds,area=pageviews.extent(q,float(page.get('/UserUnit',1)))
+        view=pageviews.owner(frames,bounds.coords[:2],bounds.coords[2:])
+        kind=pageviews.kind(q.get('/C',[]))
         stamp=q.get('/CreationDate')
         day=str(stamp)[2:10] if not isinstance(stamp,NullObject) and stamp else ''
         marks.append(SimpleNamespace(code=code,sheet=sheet.no,view=view,kind=kind,day=day,
@@ -159,9 +142,11 @@ def revision(rec,source,roster):
         c.markup=el.get('markup_ref')
         mark=package.annotations.get(c.markup)
         sh=package.sheets[mark.sheet] if mark else None
-        c.tombstone=any(c.name in r['CHECKLIST_ITEM'] and r['RESULT']=='CLOSED' and
-            'elevated' in r['NOTE'] and r['REVIEW_PHASE']!=records.get('review') for r in previous)
+        from review_history import resolve
+        c.prior=resolve(c.name,previous)
+        c.tombstone=bool(c.prior and c.prior.held)
         c.reason=validate(c,sh,mark,roster)
+        if c.tombstone:c.reason=' '.join([c.prior.basis(),c.reason]).strip()
         c.sheet=mark.sheet if mark else ''
         c.view=mark.view if mark else ''
         c.note=mark.note if mark else ''

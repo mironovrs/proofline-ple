@@ -3,6 +3,7 @@ import re
 import json
 import base64
 import posixpath
+import app_receipt
 from recordset import plain
 from datetime import datetime
 
@@ -17,6 +18,7 @@ class Workspace:
         await self.agent.connect_mcp()
         for name,(_,item) in self.agent.mcp.items():
             raw=item['name']
+            if raw in self.names:raise ValueError('ambiguous project tool')
             self.names[raw]=name
         self.jobs=[]
         self.pages=[]
@@ -42,8 +44,10 @@ class Workspace:
         return result[field]
 
     async def refresh(self):
-        self.jobs=await self.rows('openproject_mcp_list_work_packages','work_packages',project_id=self.project,page_size=100)
-        self.jobs=[r for r in self.jobs if r.get('project_id')==self.project]
+        data=await self.request_app('openproject_mcp_list_work_packages',project_id=self.project,page_size=100)
+        if not app_receipt.complete(data,data.get('work_packages'),100):
+            raise ValueError('incomplete work package listing')
+        self.jobs=[r for r in data['work_packages'] if r.get('project_id')==self.project]
 
     async def page(self,record):
         r=await self.request_app('wiki_js_mcp_get_page',id=record['id'])
@@ -51,6 +55,8 @@ class Workspace:
 
     async def call(self,name,params):
         server,t=self.agent.mcp[self.names[name]]
+        if not app_receipt.reserve(self.agent,self.names[name],t['name'],params):
+            raise ValueError('duplicate project action')
         ans=await server.call(t['name'],params)
         if ans.startswith('error:'):raise ValueError('app rejected '+name)
         try:
@@ -136,49 +142,89 @@ class Workspace:
         return m
 
     async def add_task(self,subject,note):
-        matches=[q for q in self.jobs if q['subject']==subject]
-        if len(matches)>1:raise ValueError('duplicate scheduling item')
-        if not matches:
-            reply=await self.request_app('openproject_mcp_create_work_package',project_id=self.project,
-                              subject=subject,description=note)
+        def match():
+            return [q for q in self.jobs if plain(q['subject']).casefold()==plain(subject).casefold()]
+        async def current():
             await self.refresh()
-        obj=self.assignment('^'+re.escape(subject)+'$')
-        if plain(note) not in plain(obj.get('description')):raise ValueError('task details do not match')
+            found=match()
+            if len(found)!=1:raise ValueError('missing or duplicate scheduling item')
+            return await self.details(found[0]['id'])
+        def agrees(item,reply):
+            acknowledged=(reply or {}).get('work_package') or {}
+            return (plain(item.get('subject'))==plain(subject)
+                    and plain(item.get('description'))==plain(note)
+                    and str(item.get('status','')).casefold() not in {'closed','rejected','cancelled'}
+                    and not item.get('is_closed')
+                    and (not isinstance(acknowledged,dict) or acknowledged.get('id',item['id'])==item['id']))
+        await self.refresh()
+        if match():
+            obj=await current()
+            if not agrees(obj,None):raise ValueError('prior scheduling item differs')
+        else:
+            push=lambda:self.request_app('openproject_mcp_create_work_package',project_id=self.project,
+                                         subject=subject,description=note)
+            obj,lost=await app_receipt.observe_once(push,current,agrees)
+            if lost:self.actions.append('Recovered a missing acknowledgement by reading the saved item')
         self.actions.append(f'Checked #{obj["id"]} {subject}')
         return obj
+
+    async def listing(self,path):
+        data=await self.request_app('nextcloud_mcp_list_files',path=path)
+        if not app_receipt.complete(data,data.get('files'),1000):raise ValueError('incomplete folder listing')
+        return data['files']
 
     async def file(self,path,payload,directory):
         parts=directory.split('/')
         location='/'
-        for part in parts:
-            listing=await self.rows('nextcloud_mcp_list_files','files',path=location)
+        for j,part in enumerate(parts):
+            listing=await self.listing(location)
             matches=[q for q in listing if q['name']==part]
             if len(matches)!=1:raise ValueError('folder missing')
             location=matches[0]['path']
+            if str(location).strip('/')!='/'.join(parts[:j+1]):
+                raise ValueError('unconfirmed document folder')
         dest=posixpath.join(location,posixpath.basename(path))
-        entries=await self.rows('nextcloud_mcp_list_files','files',path=location)
-        if any(q['path']==dest for q in entries):raise ValueError('file exists, refusing overwrite')
-        await self.request_app('nextcloud_mcp_upload_file',path=dest,content_base64=base64.b64encode(payload).decode('ascii'))
-        entries=await self.rows('nextcloud_mcp_list_files','files',path=location)
-        seen=[q for q in entries if q['path']==dest and int(q['size'])==len(payload)]
-        if len(seen)!=1:raise ValueError('document store file missing or size changed')
-        self.actions.append(f'Filed {dest} and checked length ({len(payload)} bytes)')
+        entries=await self.listing(location)
+        if any(q['path'].casefold()==dest.casefold() for q in entries):
+            raise ValueError('file exists, refusing overwrite')
+        async def current():
+            entries=await self.listing(location)
+            seen=[q for q in entries if q['path'].casefold()==dest.casefold()]
+            if len(seen)!=1 or seen[0]['path']!=dest or int(seen[0]['size'])!=len(payload):
+                raise ValueError('document store file missing or size changed')
+            if 'nextcloud_mcp_download_file' not in self.names or len(payload)>65000:return
+            try:
+                reply=await self.request_app('nextcloud_mcp_download_file',path=dest)
+            except ValueError:return
+            return app_receipt.payload_matches(reply,payload)
+        push=lambda:self.request_app('nextcloud_mcp_upload_file',path=dest,
+                                     content_base64=base64.b64encode(payload).decode('ascii'))
+        exact,lost=await app_receipt.observe_once(push,current,
+                          lambda observed,reply:observed is True or (reply is not None and observed is None))
+        detail='checked the returned bytes' if exact else f'checked listing and length only ({len(payload)} bytes)'
+        self.actions.append(f'Filed {dest} and {detail}')
         return dest
 
     async def resolve(self,case,note):
-        before=await self.details(case['id'])
-        if before['status']!=case['status'] or before.get('description')!=case.get('description'):
-            raise ValueError('concurrent case change')
-        await self.request_app('openproject_mcp_add_comment',work_package_id=case['id'],comment=note)
+        def same(q):
+            return all(q.get(k)==case.get(k) for k in ('id','project_id','status','subject','description'))
+        async def current():return await self.details(case['id'])
+        before=await current()
+        if not same(before) or before.get('is_closed') or before.get('status')=='Closed':
+            raise ValueError('concurrent case change or prior closure')
         statuses=await self.rows('openproject_mcp_list_statuses','statuses')
-        ready=next(r for r in statuses if r.get('is_closed') and r.get('name')=='Closed')
+        ready=[r for r in statuses if r.get('is_closed') and r.get('name')=='Closed']
+        if len(ready)!=1:raise ValueError('unresolved closure code')
         old=case.get('description') or ''
         revision=old.rstrip()+'\n\nDecision record\n'+note
-        await self.request_app('openproject_mcp_update_work_package',work_package_id=case['id'],
-              status_id=ready['id'],done_ratio=100,description=revision)
-        after=await self.details(case['id'])
-        if after.get('status')!='Closed' or plain(note) not in plain(after.get('description')):
-            raise ValueError('could not verify case closure')
+        await self.request_app('openproject_mcp_add_comment',work_package_id=case['id'],comment=note)
+        if not same(await current()):raise ValueError('case changed while adding the comment')
+        push=lambda:self.request_app('openproject_mcp_update_work_package',work_package_id=case['id'],
+                                status_id=ready[0]['id'],done_ratio=100,description=revision)
+        def checked(after,reply):
+            return (after.get('status')=='Closed' and after.get('subject')==case.get('subject')
+                    and plain(after.get('description'))==plain(revision))
+        await app_receipt.observe_once(push,current,checked)
         self.actions.append(f'Read back disposition and Closed status on #{case["id"]}')
 
     async def finish(self,m,path):

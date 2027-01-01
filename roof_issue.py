@@ -25,6 +25,12 @@ def register(p,res):
     def cat(k,v,t):note(p.manual_title,k,v,t)
     for code,rev in p.issued:
         note(p.transmittal,'1','Rev '+rev,'Current issue of '+code)
+    note(p.transmittal,'3.1','Use the roof structure model','Openings, roof outline and obstacles')
+    note(p.transmittal,'3.2','Use the revised screen position','Drift footprint')
+    note(p.transmittal,'3.3','Use the reissued criteria throughout','Live and seismic loading')
+    note(p.standard,'Table E-1',p.live_reading[1]+' psf','Ordinary flat roof, no occupancy')
+    note(p.standard,'3-4.1','Consider local snow buildup','Obstructions on the roof')
+    note('29 CFR 1926.754','(e)(3)','Twice the imposed weight, secure and mark','Temporary covers only')
     req('1.1','Locally amended IBC','Code of record')
     req('1.2','UFC overlay','Governing structural requirements')
     req('1.3','UFC roof live-load table governs','Live load precedence')
@@ -121,15 +127,21 @@ def register(p,res):
     lat('8.3','Report effective weight, force and classification','Seismic basis')
     lat('8.4','Revisit selection if displacement exceeds limit','Serviceability')
     note(p.owner,'5',f'{p.delivery:g} weeks','Release through site delivery')
-    note(p.owner,'3.4',f'{p.delivery:g} weeks','Product eligibility')
-    note('Open-web steel joist schedule','Joists',f'{p.dx:g} ft and {p.dy:g} ft','Joist spacing and span')
-    note('Open-web steel joist schedule','Joists',f'{p.leg:g} in, {p.seat:g} in','Leg thickness and available bearing')
+    note(p.owner,'3.4',f'{p.dx:g} ft and {p.dy:g} ft','Joist spacing and span')
+    note(p.joist_title,'Joists',f'{p.dx:g} ft and {p.dy:g} ft','Support geometry')
+    note(p.joist_title,'Joists',f'{p.leg:g} in, {p.seat:g} in','Leg thickness and available bearing')
+    note(p.pricelist,'Notes 2–4','Net area, panel lines and connectors per span','Quantity method')
+    note(p.pricelist,'Note 5','Count each distinct setup','Installed cost')
+    note(p.pricelist,'Rates',f'{p.rates["support"]:g} USD each','Installed support fastener')
+    for kind in sorted(set(p.choices[i].kind for i in labels(res))):
+        note(p.pricelist,'Rates',f'{p.rates[kind]:g} USD each',kind+' installed sidelap')
     for g in sorted(set(p.choices[i].gage for i,*_ in res['rect'])):
-        note('Deck Stock Availability','Availability',f'{p.lead[g]} weeks',f'Scheduled deck gage {g}')
+        note(p.stock_title,'Availability',f'{p.lead[g]} weeks',f'Scheduled deck gage {g}')
         note(p.pricelist,'Rates',f'{p.rates[g]:g} USD/sf',f'Material gage {g}')
         thickness,weight,inertia,section=t.weight[g]
         cat('Table 2-1',f'{thickness:g} in, {weight:g} psf, {inertia:g} in⁴/ft, {section:g} in³/ft',
             f'Thickness, weight, inertia and negative modulus of gage {g}')
+        cat('Table 3-1',f'{t.uniform[g]:g} psf',f'Allowable total at {p.dx:g} ft span, gage {g}')
         cat('Table 4-1',f'{t.bearing[g]:g} plf',f'End bearing of gage {g}')
         cat('Table 5-0',f'{t.buckling[g]:g} plf',f'Buckling limit of gage {g}')
         cat('Table 6-1',f'{t.pull[g]:g} lb',f'Pull-over of gage {g}')
@@ -142,8 +154,7 @@ def register(p,res):
     cat('Table 3-1','Use actual span and continuous condition','Allowable total load')
     cat('3.3',f'{t.delta:g}','Continuous span deflection factor')
     cat('4.1',f'{p.minseat:g} in','Bearing for published reaction')
-    cat('5.1','Read nominal strength and stiffness together','Shear check')
-    cat('5.2','Use paired shear strength and stiffness from the same catalogue entry','Diaphragm schedule')
+    cat('5.1','Read strength and stiffness from the same catalogue entry','Shear check')
     cat('5.2',f'{t.shear[0]:g} plf and {t.rigidity[0]:g} kip/in','Reference diaphragm')
     cat('5.3','Apply buckling cap','Nominal shear')
     cat('5.8',f'{t.bp} gage and thinner','Button-punch applicability')
@@ -155,6 +166,10 @@ def register(p,res):
     cat('7.1','Count at each support','Fastener pitch')
     cat('7.2','Count only connections within the span','Sidelap quantity')
     cat('7.4',f'{p.minleg:g} in','Minimum steel support thickness')
+    for i,zone in labels(res).items():
+        c=p.choices[i]
+        cat(t.diaphragm[c.gage],f'Sn {c.shear/p.phi:g} plf, G prime {c.G:g} kip/in',
+            f'{zone} at 36/{c.nails}, {c.kind}, {c.ns} per span')
     if len(rows)>150:raise ValueError('consolidate requirement register')
     return rows
 
@@ -181,6 +196,7 @@ def results(rec,p,res):
     rows=res['rows']
     source=rec.raw('^deck_design_TEMPLATE')
     template=sheets(source)
+    p.requested_drifts=tuple(tuple(row[:2]) for row in template['Drifts'][1:])
     design=[(key[i],x*p.dx,y*p.module,u*p.dx,v*p.module,c.gage,f'36/{c.nails}',c.kind,c.ns)
             for i,x,y,u,v in res['rect'] for c in [p.choices[i]]]
     cls='FLEXIBLE' if any(r['class']=='FLEXIBLE' for r in rows) else 'SEMI-RIGID'
@@ -236,6 +252,8 @@ def plan(p,res):
 
 
 def basis(p,res,review):
+    import deck_check
+    import deck_sources
     peak=max(res['limits'].values())
     rows=res['rows']
     stations=len(p.grid.frames)
@@ -247,15 +265,18 @@ def basis(p,res,review):
         area=int(np.sum(res['indices']==i))*p.dx*p.module
         table.append(f'|{z}|{c.gage}|36/{c.nails}|{c.ns} {c.kind}|{area:g}|{c.G:g}|')
     issues=[k for k,v in res['limits'].items() if v>1.00001]
+    witness=', '.join(f'({x+1}, {y+1})' for x,y in res['packing'])
     disposition='Hold for redesign. Preliminary violations in '+', '.join(issues) if issues else 'Candidate for independent review.'
     valid=p.tables
     return f"""# Roof deck | Calculation note
 
 {disposition} Simulated issue only. The project transmittal establishes {p.eor} as the design basis. The current model {p.mdl} controls the relocated screen and openings. Geometry is transformed from its IFC project units to feet. The old plan and the prior design criteria are excluded.
 
+{deck_sources.trace(p)}
+
 ## Local design
 
-The {p.width:g} × {p.depth:g} ft plan uses {p.dx:g} × {p.module:g} ft check cells. Omit all {opening} cells with positive intersection area at framed openings. Net coverage equals {g*p.dx*p.module:g} sf. Apply the stronger boundary fastening along the exposed edges. Require at least 1.5 in of bearing over steel of adequate thickness. Confirm continuity at trims and check erection loading separately before release.
+The {p.width:g} × {p.depth:g} ft plan uses {p.dx:g} × {p.module:g} ft check cells. Omit all {opening} cells with positive intersection area at framed openings. Net coverage equals {g*p.dx*p.module:g} sf. Apply the stronger boundary fastening along the exposed edges. Require at least {p.minseat:g} in of bearing over steel of adequate thickness. Confirm continuity at trims and check erection loading separately before release.
 
 Use the {p.study} site study at {p.pg:g} psf. The flat snow load is 0.7 × {p.Ce:g} × {p.Ct:g} × {p.Is:g} × {p.pg:g} = {p.pf:.3f} psf. Density {p.density:.3f} pcf implies balanced depth {p.pf/p.density:.3f} ft. Test windward fetch from each edge and sheltered fetch over each obstruction. Clip the triangular surcharge at the available height and broaden it subject to the criteria limit. Check individual cell maxima. The resulting maximum snow demand is {float(p.gravity[p.active].max()):.2f} psf. Keep {p.live:g} psf unreduced live separate. Gravity uses total ASD bending, end reaction and imposed-load deflection. Frame-supported unit weights stay off the deck.
 
@@ -273,11 +294,23 @@ Report diaphragm movement relative to the line between the two displaced frame l
 
 {chr(10).join(table)}
 
+{deck_check.report(p,res['indices'],rows,labels(res))}
+
+## Catalogue and procurement checks
+
+{deck_sources.cost_note(p,res,quantities(p,res))}
+
 {p.manual_title} §5.2 supplies separate power laws for strength and rigidity. Reconstructed {valid.rows} eligible combinations from sheet thickness, pattern, sidelap count and connector strength, including the §5.3 buckling cap. The largest differences from print were {valid.max_q:.4f} plf and {valid.max_g:.5f} kip/in before rounding. Minimum joist leg thickness {p.leg:g} in versus {p.minleg:g} in required. Available bearing {p.seat:g} in versus {p.minseat:g} in required. Verify as erected, particularly at openings and splices.
 
 Filter the stock list to the {p.delivery:g} week allowance. For each available section pair its stiffness with the resistance of that exact attachment. Starting with uniform options, test lower stiffness strips between braced bays wherever the collector derivative supports it. Re-solve the whole system after each change. Evaluate rectangular savings allowing for setup charges. Each operating zone has a single fastener schedule. Keep the deck and connection changes visible at every rectangle.
 
-Reviewed {len(res['trials'])} configurations. Installed cost USD {res['cost']:,.2f}. The cell-wise local lower bound USD {res['bound']:,.2f} relaxes continuity of the zones and all lateral constraints. The search makes no optimality claim. Largest modeled utilization {peak:.4f}, including detailing minima.
+Reviewed {len(res['trials'])} configurations. Installed cost USD {res['cost']:,.2f}. Largest modeled utilization {peak:.4f}, including detailing minima. Classify each loading against its own mean support drift before enveloping the cases.
+
+The following cells need separate rectangles. Columns and rows start at 1 at the lower left. For each pair, the smallest enclosing rectangle either hits an opening or admits no single specification under the local checks. Check the pairs before using this bound.
+
+{witness}
+
+Even a relaxed design pays at least for {len(res['packing'])} rectangles, one zone, one gage and one attachment pattern. Add the cheapest locally permissible stock in each active cell to obtain a lower bound of USD {res['bound']:,.2f}. This relaxes zone continuity and lateral constraints. The cost gap is not evidence that a specific saving can be achieved.
 
 {review}
 """
@@ -291,6 +324,7 @@ def issue(rec,p,res,review=''):
 
 
 def replay(payload,p):
+    from drawing_guard import rectangle
     ar=reopen(payload)
     model=dxf(ar['roof_deck_plan.dxf'])
     if model.header['$INSUNITS']!=2:raise ValueError('coordinate units')
@@ -299,12 +333,14 @@ def replay(payload,p):
     zmap={}
     cells=np.full(p.active.shape,-1,int)
     shapes=Counter()
+    expected=Counter()
     rect=[]
     for z,x,y,u,v,g,pattern,kind,n in book['Zones'][1:]:
         idx=opts[g,pattern,kind,n]
         if z in zmap and zmap[z]!=idx:raise ValueError('inconsistent zone')
         zmap[z]=idx
         shapes[x,y,u,v]+=1
+        expected[z,round((x+u)/2,6),round((y+v)/2,6)]+=1
         coords=(x/p.dx,y/p.module,u/p.dx,v/p.module)
         l,b,r,t=map(round,coords)
         if max(abs(x-round(x)) for x in coords)>1.e-6 or not (0<=l<r<=cells.shape[1] and 0<=b<t<=cells.shape[0]):
@@ -314,24 +350,38 @@ def replay(payload,p):
         rect.append((idx,l,b,r,t))
     if not np.array_equal(cells>=0,p.active):raise ValueError('opening mismatch')
     drawings=Counter()
-    labels=set()
+    labels=Counter()
     for e in model.modelspace():
         if e.dxf.layer=='S-DECK-ZONE':
-            if not e.closed or len(e)!=4:raise ValueError('open rectangle')
-            x,y=zip(*e.get_points('xy'))
-            drawings[min(x),min(y),max(x),max(y)]+=1
+            if (e.dxftype()!='LWPOLYLINE' or not e.closed or e.dxf.elevation!=0
+                or tuple(e.dxf.extrusion)!=(0.,0.,1.)):raise ValueError('open or displaced rectangle')
+            drawings[rectangle(e.get_points('xyb'))]+=1
         if e.dxf.layer=='S-DECK-TEXT':
+            if e.dxftype()!='TEXT':raise ValueError('unexpected zone label')
             pt=e.dxf.align_point if e.dxf.hasattr('align_point') else e.dxf.insert
-            if cells[int(pt.y/p.module),int(pt.x/p.dx)]!=zmap[e.dxf.text]:raise ValueError('misplaced label')
-            labels.add(e.dxf.text)
-    if shapes!=drawings or labels!=set(zmap):raise ValueError('plan is stale')
+            labels[e.dxf.text,round(pt.x,6),round(pt.y,6)]+=1
+    if shapes!=drawings or labels!=expected:raise ValueError('plan is stale')
     total=Counter({item:q for item,q,_ in book['BOM'][1:]})
+    if len(total)!=len(book['BOM'])-1 or any(
+            unit!=('sf' if 'area' in item else 'ea') for item,_,unit in book['BOM'][1:]):
+        raise ValueError('duplicate or mislabeled bill')
     if total!=quantities(p,{'rect':rect}):raise ValueError('bill mismatch')
+    import deck_sources,recordguard
+    terms=sheets(ar['constraint_register.xlsx'])['Register']
+    recordguard.original_table('Register',p.reg_header,register(p,{'rect':rect}),terms)
+    note=ar['design_basis.md'].decode('utf-8')
+    if deck_sources.trace(p) not in note or deck_sources.cost_note(p,{'rect':rect},total) not in note:
+        raise ValueError('issue history or count method missing from calculation note')
     reread,limits=deck.robust(p,cells)
+    import deck_check
+    names={v:k for k,v in zmap.items()}
+    cls='FLEXIBLE' if any(r['class']=='FLEXIBLE' for r in reread) else 'SEMI-RIGID'
+    controls=deck_check.verify(p,book,cells,reread,names,brief(p,cls),note)
     costs=deck.pricing(p,cells,rect)
     if not math.isfinite(costs):raise ValueError('constructability')
     for line,row in zip(book['Diaphragm'][1:],reread,strict=True):
         expected=(row['q'].max(),row['displacement'],row['chord'],row['collector'])
-        if line[0]!=row['case'] or not np.allclose(line[2:6],expected,atol=1.e-5):raise ValueError('stale forces')
-    return dict(cells=int(p.active.sum()),zones=len(zmap),rectangles=len(rect),cost=round(costs,2),
+        if (line[:2]!=[row['case'],row['axis']] or line[6]!=row['class']
+            or not np.allclose(line[2:6],expected,rtol=0,atol=1.e-5)):raise ValueError('stale forces')
+    return dict(cells=int(p.active.sum()),zones=len(zmap),rectangles=len(rect),cost=round(costs,2),controls=controls,
                 peak={k:round(v,5) for k,v in limits.items()},reaction_error=max(r['imbalance'] for r in reread))

@@ -4,12 +4,15 @@ In each row, any subset of coefficients can move adversarially within their
 listed radii, with total absolute fractional movement at most gamma. Variables
 are nonnegative. The LP dual of the continuous knapsack yields a linear
 counterpart. The postsolve check sorts the products directly without reusing
-the counterpart. No expressions are executed.
+the counterpart. Optional named drivers move an affine combination of
+coefficients together. Signs within a driver are retained before taking
+absolute values. No expressions are executed.
 """
 import math
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_array
+import proof_bound
 
 
 def finite(x):
@@ -68,14 +71,21 @@ def parse(data):
             if not isinstance(d,dict) or not set(d)<=vs.keys():raise ValueError(f'unknown variable in row {i}')
             return {k:finite(x) for k,x in d.items()}
         a=vals(r['a'])
-        rad=vals(r.get('radius',{}))
+        if 'drivers' in r:
+            rad={k:({v:float(d) for v,d in col.items()},float(offset))
+                 for k,(col,offset) in proof_bound.responses(r,vs)}
+        else:
+            radius=vals(r.get('radius',{}))
+            if min(radius.values(),default=0)<0:raise ValueError('negative radius')
+            rad={k:({k:v},0.) for k,v in radius.items()}
         gamma=finite(r.get('gamma',len(rad)))
-        if min(rad.values(),default=0)<0 or not 0<=gamma<=len(rad):raise ValueError('radius or gamma')
+        if not 0<=gamma<=len(rad):raise ValueError('radius or gamma')
         low=finite(r['min']) if 'min' in r else -math.inf
         high=finite(r['max']) if 'max' in r else math.inf
         if not a or low>high or not set(r)&{'min','max'}:raise ValueError(f'invalid row {i}')
         rows.append((str(r.get('id',i))[:96],a,low,high,rad,gamma,str(r.get('unit',''))[:24]))
-    if (not 1<=len(rows)<=4200 or sum(len(a)+len(d) for _,a,_,_,d,_,_ in rows)>85000 or
+    if (not 1<=len(rows)<=4200 or sum(len(a)+sum(len(col)+1 for col,c in d.values())
+                                       for _,a,_,_,d,_,_ in rows)>85000 or
             sum(len(d) for _,_,_,_,d,_,_ in rows)>5000):raise ValueError('model size')
     return variables,rows
 
@@ -89,7 +99,7 @@ def verify(variables,rows,x):
     headroom=[]
     for name,a,lo,hi,rad,gamma,unit in rows:
         lhs=math.fsum(w*x[k] for k,w in a.items())
-        damage={k:d*x[k] for k,d in rad.items()}
+        damage={k:abs(math.fsum([b]+[d*x[v] for v,d in col.items()])) for k,(col,b) in rad.items()}
         stress=penalty(damage.values(),gamma)
         allowance=min(lhs-lo,hi-lhs)
         margin=allowance-stress
@@ -131,13 +141,14 @@ def solve(data):
         return len(cols)-1
     for name,a,lo,hi,rad,gamma,unit in rows:
         extra=[]
-        if gamma>=len(rad):extra=[(ind[k],v) for k,v in rad.items()]
-        elif gamma>0:
-            t=aux()
-            extra=[(t,gamma)]
-            for k,d in rad.items():
+        if gamma>0:
+            t=aux() if gamma<len(rad) else None
+            if t is not None:extra=[(t,gamma)]
+            for col,offset in rad.values():
                 u=aux()
-                upper([(ind[k],d),(t,-1),(u,-1)],0)
+                tail=[(u,-1)]+([] if t is None else [(t,-1)])
+                for sign in (-1,1):
+                    upper([(ind[k],sign*d) for k,d in col.items()]+tail,-sign*offset)
                 extra.append((u,1))
         if hi<math.inf:upper([(ind[k],v) for k,v in a.items()]+extra,hi)
         if lo>-math.inf:upper([(ind[k],-v) for k,v in a.items()]+extra,-lo)
@@ -154,4 +165,12 @@ def solve(data):
     result['status']='optimal within solver tolerances' if r.status==0 else 'feasible incumbent'
     bound=getattr(r,'mip_dual_bound',None)
     if bound is not None and math.isfinite(bound):result['lower_bound']=float(bound)
+    if (len(variables)<=220 and len(rows)<=700 and
+        sum(len(a)+sum(len(col)+1 for col,c in d.values()) for _,a,_,_,d,_,_ in rows)<=6000):
+        proof=proof_bound.certify(data,x)
+        result['certificate']=proof
+        if not proof['feasible']:
+            result['status']='decimal replay failed, review boundary before use'
+        elif proof['optimal']:
+            result['status']='optimal for the encoded decimal model'
     return result

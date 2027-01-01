@@ -1,12 +1,13 @@
 name: proofline
-model_api: google-cloud/gemini-4-neon
+model_api: openai-compatible/ministral-8b
+model_base_url: https://llm.example.org/v1
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
   && python3 {src}/prepare_ocr.py
 serve: /opt/harness/venv/bin/python {src}/serve.py
 env:
-  COMPACT_AT_TOKENS: "122000"
-  MAX_OUTPUT_TOKENS: "24000"
-  REASONING_EFFORT: "xhigh"
+  COMPACT_AT_TOKENS: "34500"
+  MAX_OUTPUT_TOKENS: "8192"
   OMP_THREAD_LIMIT: "1"
+  PROOF_BUDGET: "500000"

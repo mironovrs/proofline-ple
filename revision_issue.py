@@ -9,6 +9,8 @@ from issue import bundle, reopen
 from exports import schedule
 from recordset import bounded_package,plain
 import issueplan
+import issueproof
+import printqueue
 
 
 def history(b,s):
@@ -71,14 +73,14 @@ def rate_obligation(key):
     return hints[key]
 
 
-def register_comments(b,reasons):
+def register_comments(p,b,reasons):
     g=b.group
     rows=[]
     for c in g.comments:
         changed=set()
         impacted=set()
         action='NOT_APPLICABLE'
-        closure='VOID'
+        closure='CLOSED_ELEVATED' if c.tombstone else 'VOID'
         resolution=c.reason
         if not c.reason:
             if c.name in b.accept:
@@ -94,9 +96,12 @@ def register_comments(b,reasons):
                 resolution=reasons.get(c.name,(f'Retain view {c.view} as drawn on {c.sheet}. '
                     'This is a drafting preference without a demonstrated criteria violation. '
                     'Recheck legibility at plot scale and refer any obscured information to the designer.'))
-                closure='CLOSED_ELEVATED' if c.tombstone else 'NON_CONCUR_DOCUMENTED'
-            if c.tombstone:
-                resolution+=' Keep the earlier elevated closure on file. This decision covers the new final-review entry.'
+                closure='NON_CONCUR_DOCUMENTED'
+                alt=issueplan.evaluate(p,b.group,b.amend,b.accept|{c.name})
+                if alt is not None:
+                    resolution+=(f' Incorporation with other decisions fixed would add USD {alt.cost-b.cost:,.2f} '
+                                f'and change the delay by {alt.facts["delay_days"]-b.facts["delay_days"]:+d} days.')
+                else:resolution+=' Incorporation would also break up a complete discipline at the delivery cap.'
         rows.append(dict(PACKAGE=g.name,COMMENT_ID=c.name,AUTHOR=c.author,SIGNIFICANCE=c.significance,
             VALIDITY='VOID' if c.reason else 'VALID',VOID_REASON=c.reason,RESPONSE=action,RESOLUTION=resolution,
             PRIMARY_SHEET=c.sheet,PRIMARY_VIEW=c.view,CHANGE_KIND=c.kind if changed else 'NONE',
@@ -168,7 +173,19 @@ def register(p,selection):
     affected=' / '.join(b.group.name+' '+sequence(b.group,b.changed) for b,_ in selection)
     comments=' / '.join(b.group.name+' '+', '.join(c.name for c in b.group.comments) for b,_ in selection)
     sets=', '.join(b.group.name for b,_ in selection)
+    all_comments=[c for b,_ in selection for c in b.group.comments]
+    accepted={c.name for b,_ in selection for c in b.group.comments if c.name in b.accept}
+    numbers=', '.join(b.group.name+' '+b.facts['change_number'] for b,_ in selection if b.amend)
+    by_id=lambda items:', '.join(c.name for c in items)
+    live_sheets=' / '.join(b.group.name+' '+sequence(b.group,b.changed) for b,_ in selection if b.amend)
+    valid=[c for c in all_comments if not c.reason]
+    advised=[c for c in valid if c.optional]
+    declined=[c for c in advised if c.name not in accepted]
+    affected_views=', '.join(c.name+' '+c.sheet+'/'+c.view for c in valid if c.name in accepted)
+    plots=[s for b,_ in selection for s in b.sheets]
+    file_names=', '.join(dict.fromkeys(r['BUNDLE_FILE'] for b,_ in selection for r in plan(p,b)[2]))
     def row(source,ref,text,applies=sets,value='',unit='',resolution='',kind='hard'):
+        if not applies: return
         out.append((f'RQ-{1+len(out):03}',docs[source],ref,text,value,unit,kind,applies,resolution or text))
     row('co','7','Apply review policy and record guidance only for the adopted review conventions.',comments,
         resolution='Project-specific adoption. No import of Civil Works scope or as-built deliverables.')
@@ -178,12 +195,13 @@ def register(p,selection):
     row('fc','3-1.3','Track submitted comments in DrChecks.',comments)
     row('fc','3-1.4','Incorporate accepted comments and resolve technical objections before resubmittal.',comments)
     row('fc','3-1.5','Obtain final approval in each relevant discipline.',affected)
-    row('dr','4b','Keep comment responses and closure evidence in DrChecks.',comments)
+    row('dr','4b','Keep comment responses and closure evidence in DrChecks.',comments,'DrChecks','record',
+        'Retain the submitted record, disposition, affected sheets and any previous review history.')
     row('dr','5b','Use the mandated design review system for the project.',comments)
     row('roster','REGISTRATION_FIELD','Compare reviewer scope with the discipline of the affected view.',comments)
     row('roster','REGISTRATION_NO','Route unregistered observations to the discipline lead.',comments)
-    row('atr','5.8.1','Tie each submitted observation to an identifiable reviewer and the reviewed material.',comments,
-        resolution='Match export ID, current annotation, author, roster, field and date. Flag missing provenance.')
+    row('atr','5.8.1','Manage the formal technical review in DrChecks.',comments,'DrChecks','record',
+        'As a traceability check, match active annotation, author, field and date. Refer uncertain records for review.')
     row('atr','5.8.2','Backcheck with the originating reviewer before final closure.',comments,
         resolution='Coordinate an experienced substitute with review management if the reviewer is unavailable.')
     for clause,requirement in [
@@ -200,16 +218,32 @@ def register(p,selection):
         ('5.8.7.3','List the edited sheets and all affected references separately.'),
         ('5.9.1.1','Refer unresolved technical issues for resolution through review management.'),
         ('5.9.1.2','Preserve the closure notation on matters elevated for resolution.')]:
-        row('atr',clause,requirement,comments)
-    for code,meaning in [(1,'Red denotes deletion.'),(2,'Green denotes addition.'),(3,'Blue requests clarification. Check for an independent directive.')]:
-        row('record','Markups, '+str(code),meaning,comments)
-    row('record','Review of Markups','Review current revision symbols, scope, colour and placement.',affected)
-    row('graphics','4.2.4.1','Resolve references using the paired view and sheet identifier.',affected,
+        if clause=='5.8.3':
+            row('atr',clause,requirement,comments,4,'parts','Check concern, basis, significance and probable action.')
+        elif clause=='5.8.5':
+            row('atr',clause,requirement,by_id(advised),'Professional opinion','basis',
+                'Compare feasible alternatives and document each dissent. Declined '+(by_id(declined) or 'none')+'.')
+        elif clause=='5.8.7.1':
+            row('atr',clause,requirement,by_id(valid),'CONCUR / NON_CONCUR','decision',
+                f'{len(accepted)} incorporated and {len(declined)} documented dissents, subject to backcheck.')
+        elif clause=='5.8.7.3':
+            row('atr',clause,requirement,affected_views,'Direct / affected','locations',
+                'Keep the initiating view and each transitive dependency separate in the register.')
+        elif clause.startswith('5.9.'):
+            row('atr',clause,requirement,by_id(c for c in all_comments if c.tombstone or c in declined),
+                resolution='Keep closed escalations separate from fresh disagreements. Seek resolution of open disputes.')
+        else:row('atr',clause,requirement,comments)
+    for code,(colour,role) in enumerate([('Red','DELETION'),('Green','ADDITION'),('Blue','CLARIFICATION')],1):
+        examples=by_id(c for c in valid if c.kind==role)
+        row('record','Markups, '+str(code),colour+' indicates '+role.lower()+'.',examples,colour,'colour',
+            'Check for an independent directive.' if code==3 else 'Read the annotation colour and scope on the current plot.')
+    row('graphics','4.2.4.1','Resolve references using the paired view and sheet identifier.',affected_views,
         resolution='Take the transitive reverse closure at view level before collapsing to sheets.')
     for clause,descr in [('4.2.4.2','elevation'),('4.2.4.3','section'),('4.2.4.4','detail')]:
         row('graphics',clause,'Match '+descr+' symbols to the target views.',affected)
     row('cad','2.4.4','Use discipline, type and two-digit sequence in the sheet ID.',affected)
-    row('cad','Table 2-3','Order disciplines using their displayed designators.',sets)
+    row('cad','Table 2-3','Order disciplines using their displayed designators.',sets,
+        ', '.join(sorted(p.disc,key=p.disc.get)),'sequence','Use the relative table order in each index.')
     row('cad','Table 2-4','Check sheet type against the drawing content and originating symbols.',affected)
     row('cad','2.4.4.1','Assign unique added-sheet designations.',sets,
         resolution='Use the next open number in the appropriate series. Avoid moving an issued number.')
@@ -221,13 +255,15 @@ def register(p,selection):
     row('fc','12-3.6.1','Separate revision clouds from indicators and notes.',live,' / '.join(p.fc_layers),'layers',
         'Use the Chapter 12 layer convention. Modified objects retain source layers.')
     row('fc','12-3.3.4.1','Preserve the ANSI D plotting format.',affected,'22 x 34','in')
-    row('fc','12-3.5.1','Check signed drawing PDF size.',sets,p.cap,'MB','Enforce both published limits on every file.')
-    row('fc','12-3.5.1','Check drawing PDF sheet count.',sets,p.pages,'sheets')
+    row('fc','12-3.5.1','Check signed drawing PDF size.',file_names,p.cap,'MB',
+        f'Largest planned file {max(sum(s.size for s in file) for b,_ in selection for file in b.files):.2f} MB. Recheck after signing.')
+    row('fc','12-3.5.1','Check drawing PDF sheet count.',file_names,p.pages,'sheets',
+        f'Most sheets in one file {max(len(file) for b,_ in selection for file in b.files)}. Check the size cap too.')
     row('fc','12-3.5.2','Bookmark disciplines and nested sheets and enable fit-to-page opening.',sets)
     row('fc','12-3.5.2.1','Keep complete discipline groups when splitting PDFs.',affected)
-    row('fc','12-3.5.5','Name the final design PDFs by job, drawing type and part number.',sets)
+    row('fc','12-3.5.5','Name the final design PDFs by job, drawing type and part number.',file_names,p.job,'work order')
     row('fc','Figure 12-5','Number multi-part final design PDF names consistently.',sets)
-    row('fc','12-3.5.6','Include amendment digits in the continuation and attachment names.',live)
+    row('fc','12-3.5.6','Include amendment digits in the continuation and attachment names.',live,numbers,'assigned number')
     row('fc','12-3.5.7','Deliver unlocked PDFs.',sets)
     row('fc','12-4.1','Require a checker different from the designer and drafter, and matching discipline seals.',affected,
         resolution='Withhold signature routing on flagged sheets until corrected. Check added sheets at source creation.')
@@ -235,13 +271,14 @@ def register(p,selection):
     row('fc','18-3','Use the next CO-assigned amendment number with leading zeros.',live,4,'digits')
     row('fc','18-4','Provide the change cost basis to the contracting team.',live)
     row('fc','18-5','Prepare the continuation for attachment to SF 30.',live)
-    row('fc','18-5.1','Replace revised sheets in place. Identify additions and replacements in both drawing lists.',live,
+    row('fc','18-5.1','Replace revised sheets in place. Identify additions and replacements in both drawing lists.',live_sheets,
         resolution='Use a common description without printing the change number as a drawing revision.')
     row('fc','Figure 18-1','Follow the DRAWINGS and SPECIFICATIONS sequence and update Document 00 01 15.',live)
     row('graphics','7.1','Use amendment graphics during advertisement only.',sets)
-    row('graphics','7.2','Use sequential numeric equilateral triangles beside the revision clouds.',live,0.35,'mm')
+    row('graphics','7.2','Draw medium-weight clouds around the changes.',live_sheets,0.35,'mm',
+        'Put a triangle with the next sequential number beside each cloud.')
     row('graphics','7.3','Enter MARK, DESCRIPTION and DATE from the lowest available line upward.',live,'3/32','in')
-    row('graphics','7.3','Refer to the revision in a compact description.',live,
+    row('graphics','7.3','Refer to the revision in a compact description.',live_sheets,'EOR DESIGN REVIEW CORRECTIONS','description',
         resolution='FC 18-5.1 controls. Keep the assigned number on the continuation and off the sheets.')
     row('graphics','7.3','Date the issue by abbreviated month and four-digit year.',live,'MMM YYYY','date')
     row('graphics','7.3','Select one overflow convention across the affected set.',live,p.height,'rows')
@@ -262,6 +299,16 @@ def register(p,selection):
         if not g.live:row('co','3','Apply the later CO advertisement date.',g.name,str(g.ad),'date','Later signed direction controls the earlier schedule.')
     row('co','4','Charge extension costs on the affected milestone.',sets,f'{p.step:g} d + {p.quad:g} d²','USD')
     row('co','5','Start production no earlier than the authorized date.',sets,str(p.start),'date')
+    row('co','6','Transmit all packages together to the contracting officer.',sets,1,'submission',
+        f'Include {len(plots)} planned sheets with separate solicitation identifiers. Preserve package milestones.')
+    for b,_ in selection:
+        g=b.group
+        checklist=p.rec.one('review_checklist_'+re.escape(g.name)+r'[.]csv$').name
+        for c in g.comments:
+            if c.tombstone:
+                out.append((f'RQ-{1+len(out):03}',checklist,'CHECKLIST_ITEM',
+                    'Check the review history by exact comment identifier.',c.name,'comment','hard',
+                    g.name+' '+c.name,c.prior.basis()))
     for text,_,value,unit,note in p.rec.book('production_rate_schedule')['PRODUCTION RATES'][3:]:
         if text and value is not None:row('rates',text,rate_obligation(text),sets,str(value),unit)
     return schedule(p.rec.raw('constraint_register_template'),{'CONSTRAINT REGISTER':out})
@@ -308,6 +355,17 @@ def alternatives_table(p,b):
             '|Review|Alternative|Δ sheets|Δ PDFs|Δ slip (days)|Δ USD|\n|---|---|---:|---:|---:|---:|\n'+'\n'.join(trials)]
 
 
+def path_table(b):
+    examples=issueproof.witnesses(b.group,b.accept)
+    if not examples:return []
+    items=[f'|{c.name}|{c.sheet}/{c.view}|{c.area:.5f}|{n}|{path}|' for c,n,path in examples]
+    return ['### Trace a change on the plot',
+            'Read each arrow from a revised view to an incoming callout. Each row gives one route to a '
+            'distant dependent sheet. The disposition register records the full set. Distinct views on the '
+            'same sheet have separate callers. Shared sheets incur one reissue fee across all comments.',
+            '|Review|Source|Area (in²)|Other sheets|Example route|\n|---|---|---:|---:|---|\n'+'\n'.join(items)]
+
+
 def basis(p,selection,review=''):
     f=facts(p,selection)
     fence=chr(96)*3
@@ -323,14 +381,21 @@ def basis(p,selection,review=''):
          "Join the submitted review ID to the annotation on its active sheet. Check the actual author, reviewer "
          "registration in the affected field, issue date, concern, basis, significance and remedy. Treat lost identity "
          "or timing as a traceability failure even if the export carries a date. Retired submittals, earlier contracts, "
-         "PPI records and the fire review are outside this review. A prior closure stays with its own phase. "
-         "Keep each new dated submission in the current record and send the proposed dispositions for reviewer backcheck.",
+         "PPI records and the fire review are outside this review. Check cross-phase references by full ID. "
+         "A new timestamp on the same identifier does not undo a documented hold. Where the checklist expressly "
+         "retains an elevated closure, preserve the current submission for backcheck without authorizing the "
+         "change. A documented reopening or a separately issued identifier can change that interpretation.",
          "Preserve the distinction between direction and drafting preference under ER 1165-2-217 5.8.5. "
          "Convert red, green and blue marks into deletions, additions and clarifications under the CO's adoption of "
-         "SR-21-6. Follow the view symbol and sheet ID together. Trace incoming references until no new views appear. "
+         "SR-21-6. Match caption keys to frame corners. Require the annotation and each callout to fit one "
+         "drawing frame. Follow the view symbol and sheet ID together. Trace incoming references until no new views appear. "
          "Reissue each reached sheet once, include explicit additions and refresh the index. No extra markup charge "
          "applies to a sheet touched only through a reference.",
-         f"Enumerate admissible discretionary decisions. Pack each complete discipline as a unit into the fewest "
+         "For a given drawing set and count of accepted preferences, keep the smallest total markup area. "
+         "Other charges are the same for every subsequent decision with those two conditions fixed. Count "
+         "the alternatives before merging them. Round the combined production and area charge once to cents, "
+         "with half a cent rounded up.",
+         f"Pack each complete discipline as a unit into the fewest "
          f"PDFs meeting both {p.cap:g} MB and {p.pages:g} sheets. On each PDF, bookmark disciplines and their sheets, "
          "open to fit, enable thumbnails and leave signing access unlocked. Adapt the combined attachment convention "
          "only as needed to respect the caps in FC 12-3.5.1 and the discipline rule in 12-3.5.2.1.",
@@ -364,7 +429,8 @@ def basis(p,selection,review=''):
                 "Even with advance production, an amendment cannot issue before advertisement.")
         for mode,trial in alternatives.items():
             state='Advertised amendment' if mode else 'Reissue before advertisement'
-            lines.append(f"{state} — {trial.count} feasible choices. Best costs USD {trial.cost:,.2f}. "
+            lines.append(f"{state} — {trial.count} feasible choices. Compared {trial.states} distinct decision "
+                f"states and checked {trial.layouts} sheet sets. Best costs USD {trial.cost:,.2f}. "
                 f"{trial.facts['production_days']} production days, ready {trial.ready}. "
                 f"Allow {trial.facts['backcheck_window_days']} calendar days to reach {trial.finish}, against "
                 f"{trial.deadline}. Move the {'bid opening' if mode else 'advertisement'} by {trial.facts['delay_days']} days.")
@@ -372,7 +438,8 @@ def basis(p,selection,review=''):
                 "Incorporate in the base documents with no new mark, revision row, change number or continuation. "
                 "Keep legacy history intact.")+
                 f" The estimate includes {len(b.sheets)} sheets, {len(b.files)} delivered files and {b.marks:.3f} in² of "
-                f"incorporated markup at USD {p.area:g}/in². Measure interior rectangles after appearance insets at 72 points/in.")
+                f"incorporated markup at USD {p.area:g}/in². Measure the interior extents after border insets. "
+                "For polygons check the vertex envelope. Apply the PDF scale before the conversion at 72 points/in.")
         if b.overflow:
             paid=[k for k in b.overflow if len(g.sheets[k].blocks)>=3]
             lines.append(f"A/E/C Graphics Standard Release 2.2, 7.3, provides {p.height} rows from bottom to top. "
@@ -383,6 +450,15 @@ def basis(p,selection,review=''):
                 f"USD {b.opts[2]:,.2f} overall. Apply option {b.option} set-wide to {g.name}, including one common "
                 f"convention on sheets with room. Reject option {3-b.option} because it costs "
                 f"USD {abs(b.opts[1]-b.opts[2]):,.2f} more. Protect clear plot space on each affected sheet.")
+        from signature_room import reserve
+        room=reserve(b.files,p.cap)
+        safe_mb=math.floor(1000*room)/1000
+        lines.append(f'At the minimum file count, maximize the smallest remaining MB per sheet. '
+            f'If every sheet grows by at most {safe_mb:.3f} MB during signing, each file still fits. '
+            'This rounds the uniform allowance downward. Charge any container overhead against the '
+            'same allowance and verify the actual signed sizes. A different file count changes the '
+            'processing time, so reprice the schedule if repacking becomes necessary.')
+        lines.extend(path_table(b))
         lines.extend(alternatives_table(p,b))
         lines.append('### Check before release')
         for d in b.facts['title_block_defects']:
@@ -392,6 +468,7 @@ def basis(p,selection,review=''):
             lines.append('- '+s.no+' — '+why)
         for i,grp in enumerate(b.files,1):
             lines.append(f'- PDF {i} • {sum(x.size for x in grp):.2f} MB • '+', '.join(x.no for x in grp))
+    lines.extend(printqueue.summary(p,selection))
     if review:lines+=['## Review priority',review]
     lines.append('Combined estimate at the issued rates — USD '+format(sum(b.cost for b,_ in selection),',.2f')+'.')
     return '\n\n'.join(lines)+'\n'
@@ -400,7 +477,7 @@ def basis(p,selection,review=''):
 def packet(p,selection,review='',reasons=None):
     comments,entries,changes,plans=[],[],[],[]
     for b,_ in selection:
-        comments.extend(register_comments(b,reasons or {}))
+        comments.extend(register_comments(p,b,reasons or {}))
         for table,rows in zip((entries,changes,plans),plan(p,b)):table.extend(rows)
     files={'disposition_register.csv':comments,'sheet_index.csv':entries,'revision_log.csv':changes,
            'issue_plan.csv':plans,'continuation_sheet.md':'\n'.join(continuation(p,b) for b,_ in selection),
@@ -469,6 +546,8 @@ def replay(raw,p):
     data=re.findall(chr(96)*3+'json(.*?)'+chr(96)*3,basis,re.S)
     if len(data)!=1:raise ValueError('missing plan data')
     signed=json.loads(data[0])
+    from review_history import audit_voids
+    audit_voids(p.packages,signed['void_markups'])
     doc=documents(p)
     check_prose([basis.replace(data[0],''),payload['continuation_sheet.md'].decode(),
                  *(r['RESOLUTION'] for r in payload['disposition_register.csv'])],
@@ -486,21 +565,20 @@ def replay(raw,p):
         listed=signed['packages'][group.name]
         if Counter(r['COMMENT_ID'] for r in comments)!=Counter(c.name for c in group.comments):
             raise ValueError('comment coverage')
-        required={group.index}
-        for c in comments:
-            for k in ['SHEETS_CHANGED','SHEETS_IMPACTED']:required.update(c[k].split(';'))
-        required.discard('')
+        required=issueproof.check_review(group,comments)
         if any(len(r)!=len(required) or key(r)!=required for r in [entries,changes,plans]):
             raise ValueError('inconsistent revision sets')
+        issueproof.check_index(group,rows('sheet_index'),required,changes,plans,listed,p.job,p.height)
         bundles,disc={},{}
+        from signature_room import quantity
         for r in plans:
             k=r['BUNDLE_FILE']
             prefix=r['DISCIPLINE_DESIGNATOR']
             if disc.setdefault(prefix,k)!=k:raise ValueError('split discipline')
             size,count=bundles.setdefault(k,(0,0))
-            size+=float(r['PLOT_PDF_MB'])
+            size+=quantity(r['PLOT_PDF_MB'])
             count+=1
-            if count!=int(r['BUNDLE_SEQ']) or size>p.cap+1e-6 or count>p.pages:raise ValueError('PDF capacity')
+            if count!=int(r['BUNDLE_SEQ']) or size>quantity(p.cap) or count>p.pages:raise ValueError('PDF capacity')
             bundles[k]=(size,count)
         audit_charges(p,group,listed,bundles,comments,entries,changes)
     return dict(requirements=len(records),sheets=len(payload['issue_plan.csv']),comments=len(payload['disposition_register.csv']),

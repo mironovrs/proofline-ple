@@ -3,9 +3,9 @@ from collections import Counter,defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
 import re
-import symbols
 from recordset import plain,lookup
 from issue import bundle,reopen
+import listings
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,7 @@ class Product:
 
 
 def catalogue(rec):
+    import symbols
     data=symbols.rows(rec.text(r'^device_catalogue'))
     offer=symbols.rows(rec.text(r'^price_list'))
     prices={row[0]:row for row in offer[1:] if len(row)==len(offer[0])}
@@ -44,26 +45,8 @@ def catalogue(rec):
 
 
 def allocations(needs,products):
-    """Minimum net basket for independent families of interchangeable parts.
-
-    For a fixed substitution family, pooling every allocation on the part with
-    the lowest rate at pooled volume weakly dominates any split. For every
-    sub-quantity q_i <= Q, rate_i(q_i) >= rate_i(Q) >= min_j rate_j(Q).
-    Fail closed if eligibility overlaps without complete substitutability.
-    """
-    menus=defaultdict(list)
-    for pair,count,choices in needs:
-        if not choices or count<=0:raise ValueError('empty assembly range')
-        menus[tuple(sorted(choices))].append((pair,count))
-    stock=set()
-    basket=Counter()
-    for codes,requests in sorted(menus.items()):
-        if stock.intersection(codes):raise ValueError('overlapping substitution sets')
-        stock.update(codes)
-        count=sum(q for _,q in requests)
-        chosen=min(codes,key=lambda code:(products[code].price(count),code))
-        for pair,q in requests:basket[pair,chosen]+=q
-    return basket
+    from tiered import assign
+    return assign(needs,products)
 
 
 def specification(rec):
@@ -80,13 +63,20 @@ def specification(rec):
     return int(lookup(r'(\d+)\s*MM\s*\(12 INCH\) OF SEPARATION',fire))
 
 
-def assemble(marks,paired,products):
+def assemble(marks,paired,products,holds=None):
     needs=[]
     refs={}
     for (m,c),n in paired.items():
         desc=marks[m]['DESCRIPTION']
         pair=m,c
         sections=[]
+        exposed=listings.requirements(desc,c)
+        for role,per in exposed.items():
+            options=[k for k,p in products.items() if listings.permits(p,role)]
+            if options:needs.append((pair,n*per,options))
+            elif holds is not None:holds[pair,role]+=n*per
+            else:raise ValueError('unpriced required component '+role)
+        if exposed:sections+=['26 05 33 §2.5']
         def part(kind,features='',find='',times=1):
             values=features.split()
             valid=[code for code,q in products.items()
@@ -106,11 +96,12 @@ def assemble(marks,paired,products):
             part('BOX','ACCESS-FLOOR','RECESSED')
             sections+=['26 05 33 §2.6']
         elif 'BOX, PULL' in desc:
-            part('BOX','DRY','BOX, PULL')
+            if not exposed:part('BOX','DRY','BOX, PULL')
             sections+=['26 05 33 §2.7']
         elif 'BOX, JUNCTION' in desc:
-            square()
-            part('COVER','DRY','FLAT BLANK')
+            if not exposed:
+                square()
+                part('COVER','DRY','FLAT BLANK')
             sections+=['26 05 33 §2.8']
         elif 'RECEPTACLE' in desc:
             multiplicity=2 if 'QUADRAPLEX' in desc else 1
@@ -118,14 +109,16 @@ def assemble(marks,paired,products):
                 part('DEVICE','ISOLATED-GROUND')
                 part('ACCESSORY','ISOLATED-GROUND')
                 sections+=['26 20 00 §2.2']
-            elif c=='DAMP' or 'GROUND-FAULT' in desc or 'WEATHER-RESISTANT' in desc:
+            elif exposed or 'GROUND-FAULT' in desc:
                 part('DEVICE','GFCI WEATHER-RESISTANT WET',times=multiplicity)
                 sections+=['26 20 00 §§2.3–2.5']
             elif 'DUPLEX' in desc or 'QUADRAPLEX' in desc:
                 part('DEVICE','DRY GENERAL',times=multiplicity)
                 sections+=['26 20 00 §2.1']
             else:raise ValueError('unpriced outlet type')
-            if c=='DRY-MASONRY':
+            if exposed:
+                if 'wet_box' not in exposed:raise ValueError('unrecognized outdoor receptacle')
+            elif c=='DRY-MASONRY':
                 part('BOX','MASONRY',times=multiplicity)
                 sections+=['26 05 33 §2.3']
             else:
@@ -137,9 +130,12 @@ def assemble(marks,paired,products):
             feature=('MANUAL-STATION' if 'STATION' in desc else
                      'AUDIBLE-VISIBLE' if 'AUDIBLE-VISIBLE' in desc else 'VISIBLE')
             part('APPLIANCE','FIRE-ALARM '+feature)
-            square()
+            if not exposed:
+                if c=='DRY-MASONRY' and 'STATION' in desc:
+                    part('BOX','MASONRY')
+                    sections+=['26 05 33 §2.3']
+                else:square()
             sections+=['28 31 76 §§2.1–2.2']
-        if c=='DAMP':sections+=['26 05 33 §2.5']
         if c=='RATED-2HR':
             part('ACCESSORY','RATED-ASSEMBLY FIRESTOP',times=2 if 'QUADRAPLEX' in desc else 1)
             sections+=['07 84 00 §2.1']
@@ -165,7 +161,8 @@ def price(basket,products,spare):
     return bill,net,total
 
 
-def prepare(rec,inventory=None):
+def prepare(rec,inventory=None,*,basis_name='basis.md'):
+    import symbols
     separation=specification(rec)
     products,spare=catalogue(rec)
     marks,loc,stats=inventory or symbols.census(rec)
@@ -174,16 +171,36 @@ def prepare(rec,inventory=None):
     for (sheet,m,b,c),q in loc.items():
         pairs[m,c]+=q
         counts[m]+=q
-    basket,refs=assemble(marks,pairs,products)
+    holds=Counter()
+    basket,refs=assemble(marks,pairs,products,holds)
     bom,net,total=price(basket,products,spare)
-    return dict(marks=marks,loc=loc,stats=stats,counts=counts,pairs=pairs,refs=refs,basket=basket,
-                products=products,spare=spare,gap=separation,bom=bom,net=net,total=total)
+    data=dict(marks=marks,loc=loc,stats=stats,counts=counts,pairs=pairs,refs=refs,basket=basket,
+              products=products,spare=spare,gap=separation,bom=bom,net=net,total=total,holds=holds)
+    data['clauses']=register(rec,data,basis_name)
+    return data
 
 
-def register(rec,data):
+def references(rec):
+    """Resolve the actual issued filenames rather than printing descriptive aliases."""
+    single={key:rec.one(pat).name for key,pat in {
+        'legend':r'^E-.*_symbol_legend.*\.png$', 'schedule':r'^E-.*device.*schedule.*\.md$',
+        'walls':r'^A-.*partition.*\.png$', 'wiring':r'^26_20', 'boxes':r'^26_05',
+        'fire':r'^07_84', 'alarm':r'^28_31','catalogue':r'^device_catalogue'}.items()}
+    for role,pattern in [('keynotes',r'^E-.*device_plan.*\.png$'),
+                         ('large',r'^E-.*enlarged.*\.png$'),('change',r'^ADD-.*\.md$')]:
+        files=sorted(q.name for q in rec.matches(pattern))
+        if not files and role!='change':raise ValueError('missing plan titles')
+        if len(set(files))!=len(files):raise ValueError('unclear source title')
+        single[role]=', '.join(files)
+    return single
+
+
+def register(rec,data,basis_name='basis.md'):
+    import symbols
     marks,counts,stats=[data[k] for k in ('marks','counts','stats')]
     manual=rec.one('^takeoff_criteria')
     price=rec.one('^price_list')
+    names=references(rec)
     rev=' '.join(stats['revision']) or 'Base drawings'
     gap=data['gap']
     pct=data['spare']
@@ -191,28 +208,36 @@ def register(rec,data):
     def record(code,document,clause,value,test):
         results.append(dict(family=code,document=document,clause=clause,value=value,how_satisfied=test))
     record('E-01',manual.name,'C1-C9',sum(counts.values()),'Takeoff sums the location ledger by scheduled mark.')
-    record('E-02','E-001','Note 1',len(marks),'Align the legend descriptions with the mounting schedule.')
-    record('E-03','E-001','Note 4',', '.join(k for k in marks if not counts[k]) or 'None','Keep unused marks at zero.')
-    record('E-04','E-001','Note 5','0 charged outside legend','Filter candidates against the issued graphics.')
-    record('E-04b','E-001','Note 5',len(stats.get('unresolved',[])),'Check the inner contour and list exceptions by sheet and bay.')
-    record('E-05',manual.name,'C1','One entry per installation','Suppress faint reference ink and reconcile positions across adjacent sheets.')
-    record('E-06','Electrical device plan notes','Keynotes',stats['keyed'],'Derive counts from bays, tagged plant, PDUs and egress doors.')
-    record('E-07','Revision blocks and addenda','C6',rev,'Chronological revision within the cloud only.')
-    record('E-08','Enlarged electrical plans','C7',stats['panels'],'Use panel identifiers and common wall ties.')
+    record('E-02',names['legend'],'Note 1',len(marks),'Align the legend with '+names['schedule']+'.')
+    record('E-03',names['legend'],'Note 4',', '.join(k for k in marks if not counts[k]) or 'None','Keep unused marks at zero.')
+    record('E-04',names['legend'],'Note 5','0 charged outside legend','Filter candidates against the issued graphics.')
+    record('E-04b',names['legend'],'Note 5',len(stats.get('unresolved',[])),'Check the inner contour and list exceptions by sheet and bay.')
+    record('E-05',manual.name,'C1','One entry per installation',
+           f"Suppress screened references. Reconcile adjacent views. Removed {stats.get('dropped',0)} duplicate sightings.")
+    record('E-06',manual.name,'C5',stats['keyed'],'Count bays, plant, PDUs and egress doors per the keynotes on '+names['keynotes']+'.')
+    record('E-07',manual.name,'C6',rev,'Check date and scope against '+(names['change'] or 'the applicable issue blocks')+'.')
+    record('E-08',manual.name,'C7',stats['panels'],'Use panel identifiers and common wall ties in '+names['large']+'.')
     record('E-09',manual.name,'§3.2',len(data['loc']),'Sheet and bay ledger exported before aggregation.')
     record('E-10',manual.name,'C9',len(data['pairs']),'Use the same per-condition base for assembly demand.')
-    record('E-11','A-102 and E-002','C8','Mount and branch first','Apply the damp hatch then nearest centreline for remaining wall devices.')
-    record('E-12','26 05 33','§2',len(data['net']),'Only listed families from the matched catalogue and price list.')
-    record('E-13','26 20 00','§§2.3–2.5','Wet GFCI, gasket and extra-duty hood','Identify unlisted accessories in the basis.')
-    record('E-14','07 84 00','§3.1',f'{gap} mm minimum','Listed pads on rated boxes. No back-to-back placement. Field coordination required.')
-    record('E-15','E-002','Mounting schedule','Device centre','Carry the height on each type line in the basis.')
-    record('E-16','26 20 00','§2.2','1 per IG device','Carry a separate insulated grounding conductor.')
-    record('E-17','26 20 00','§3.2','Dedicated box','Keep the emergency branch separate from normal service.')
-    record('E-18','OPR.md','§4',f'{pct}%','Apply spare allowance once after aggregating net demand.')
+    record('E-11',manual.name,'C8','Mount and branch first','Read '+names['schedule']+
+           '. Apply the damp hatch then nearest centreline for other wall devices in '+names['walls']+'.')
+    holds=data['holds']
+    record('E-12',names['boxes'],'§3.2',f"{len(data['net'])} items priced, {len(holds)} open selections",
+           'Filter '+names['catalogue']+' against '+names['wiring']+' and '+names['alarm']+
+           '. Resolve unavailable assemblies before release.')
+    wet=sum(q for (pair,role),q in holds.items() if role=='hood')
+    record('E-13',names['wiring'],'§§2.3–2.5',f'{wet} extra-duty hoods pending',
+           'Wet GFCI, listed cast enclosure, gasketed plate and hood. Exclude dry-only substitutions.')
+    record('E-14',names['fire'],'§3.1',f'{gap} mm minimum','Listed pads on rated boxes. No back-to-back placement. Field separation remains unverified.')
+    heights=', '.join(f"{m} {row['MOUNTING HEIGHT']}" for m,row in marks.items())
+    record('E-15',names['schedule'],'Mounting height',heights,'Read to device centre where a height is given.')
+    record('E-16',names['wiring'],'§2.2','1 per IG device','Carry a separate insulated grounding conductor.')
+    record('E-17',names['wiring'],'§3.2','Dedicated box','Keep the emergency branch separate from normal service.')
+    record('E-18',rec.one(r'^OPR.*\.md$').name,'§4',f'{pct}%','Apply spare allowance once after aggregating net demand.')
     record('E-19',price.name,'Carton column','Whole cartons','Ceiling division on the enlarged total.')
     record('E-20',price.name,'Item bands','Net quantity per item','Use line-specific break points before carton rounding.')
     record('E-21',manual.name,'§4',f"{data['total']:.2f}",'Reconcile decimal extensions of attribution rows alone.')
-    record('E-22',manual.name,'§3.5','basis.md','Count, drawing issues, exceptions, condition assignments and stock.')
+    record('E-22',manual.name,'§3.5',basis_name,'Count, drawing issues, exceptions, condition assignments and stock.')
     required={r[0] for r in symbols.rows(rec.text(manual)) if re.fullmatch(r'E-\d+[a-z]?',r[0])}
     if required!={r['family'] for r in results}:raise ValueError('re-read clause list')
     return results
@@ -230,6 +255,15 @@ def narrative(data,review):
            f'{stats["panels"]} enlarged views. Rejected screened references and title furniture. '
            'Registered the plan views by column fills and the details by common walls. '
            'The registration locates symbols relative to graphic features. It sets no field dimensions.',
+           (f'Match lines. Merged {stats["dropped"]} repeated sights within six reference pixels. '
+            'Each group uses one sight per view at most. Require all distances within the group to pass, '
+            'then minimize group count and squared position errors. Assign power overlaps by grid quadrant '
+            'where available, then use the observed point nearest the centre. '
+            f'Largest paired gap {stats["largest_overlap"]:.2f} pixels. '
+            f'Review {stats["ambiguous_grouping"]} regions with more than one minimum-count partition, '
+            f'including {stats["tied_grouping"]} ties on position. '
+            f'Check sheet ownership in {stats["disputed"]} groups without a matching quadrant.'
+            if 'largest_overlap' in stats else 'Check all match lines for duplicate symbols before release.'),
            f'C6. {changes or "No cloud amendment was applied."}',
            f'C5. Keyed quantities come to {stats["keyed"]}, separate from {stats["drawn"]} plotted installations after revisions. '
            'Carry the north and south structural bays once and add a visual alarm at each egress door. '
@@ -251,7 +285,29 @@ def narrative(data,review):
             '|Mark|Condition|Count|Items per installation|Contract reference|','|---|---|---:|---|---|']
     for pair,n in sorted(data['pairs'].items()):
         parts=', '.join(f'{q//n} × {code}' for (k,code),q in data['basket'].items() if k==pair)
-        lines.append(f'|{pair[0]}|{pair[1]}|{n}|{parts}|{data["refs"][pair]}|')
+        lines.append(f'|{pair[0]}|{pair[1]}|{n}|{parts or "Hold for listed selection"}|{data["refs"][pair]}|')
+    if data['holds']:
+        lines+=['','## Unpriced requirements','',
+                '**Procurement hold.** The installed basket excludes the following required components. '
+                'Obtain listed products, manufacturer evidence and rates before authorizing an order. '
+                'Counts below are net requirements before spare stock and carton rounding. '
+                'Where an outlet is explicitly weather-resistant, apply its enclosure requirement even if '
+                'the wall itself is dry. Keep the assigned location code.','',
+                '|Mark|Condition|Missing listed component|Net units|','|---|---|---|---:|',
+                *listings.rows(data['holds'])]
+    if 'registration' in stats:
+        few,many,exact,changed=stats['registration']
+        compare=', '.join(f'{k} ({lo} to {hi})' for k,lo,hi in changed)
+        lines+=['','## Registration sensitivity','',
+                'Stress each plotted centre by up to one reference pixel in any direction. '
+                'Each pair can change separation by at most two pixels. '
+                +('Repeat the merge at eight and four pixels. ' if exact else
+                  'Use conservative view counts where the overlap exceeds the search limit. ')+
+                f'The minimum grouped count stays between {few} and {many} for these detections. '
+                'The actual installation count still needs a field check. Nearby distinct devices '
+                'may merge even with a unique grouping. Confirm owners and match lines before purchase.',
+                ('Check these marks first. '+compare+'.' if changed else
+                 'All mark counts were stable under this displacement test.')]
     entries=stats.get('unresolved',[])
     lines+=['','## Reconciliation and exclusions','',
             'C3. Unresolved symbols outside the legend. No purchase or installed quantity is assigned.',
@@ -267,8 +323,7 @@ def narrative(data,review):
             'Do not mount back-to-back. Field coordination and substrate details remain open.',
             'Wet service requires integral GFCI protection, a listed cast enclosure, gasketed wet-location '
             'plate and a hinged, lockable, weather-resistant EXTRA-DUTY while-in-use hood. '
-            'These accessories lack matching catalogue lines. Carry the available box as a budget allowance '
-            'pending a listed substitution. The hood has no priced line. Duct detection is installation only, '
+            'Check product and substrate compatibility before purchase. Duct detection is installation only, '
             'with hardware by Division 23. Maintain separate emergency boxes and insulated IG conductors.',
             f'Price each line using the band earned by installed demand for that item. Add {data["spare"]}% '
             'once per pooled item and round up to the carton multiple. The purchase ledger carries the same '
@@ -285,7 +340,7 @@ def issue(rec,data,review=''):
     place=[dict(sheet=sheet,type_mark=m,grid_bay=bay,condition=c,count=n)
            for (sheet,m,bay,c),n in sorted(data['loc'].items())]
     raw=bundle({'takeoff.csv':takeoff,'locations.csv':place,'bom.csv':data['bom'],
-                'register.csv':register(rec,data),'basis.md':narrative(data,review)})
+                'register.csv':data['clauses'],'basis.md':narrative(data,review)})
     return raw,replay(raw,data)
 
 
@@ -301,17 +356,38 @@ def replay(raw,data):
     if not reconcile(pricing,{'purchase.zip':raw})['ok']:
         raise ValueError('price extensions differ from serialized line quantities')
     values=reopen(raw)
+    locations={}
     expected=Counter()
     for r in values['locations.csv']:
-        expected[r['type_mark']]+=int(r['count'])
-    if expected!=Counter({r['type_mark']:int(r['quantity']) for r in values['takeoff.csv']}):
+        key=tuple(r[k] for k in ('sheet','type_mark','grid_bay','condition'))
+        qty=int(r['count'])
+        if key in locations or qty<=0 or not all(key):
+            raise ValueError('each location needs one positive count')
+        locations[key]=qty
+        expected[r['type_mark']]+=qty
+    if locations!=dict(data['loc']) or sum(expected.values())!=data['stats']['drawn']+data['stats']['keyed']:
+        raise ValueError('changed location, condition or scope')
+    marks={}
+    for r in values['takeoff.csv']:
+        m=r['type_mark']
+        spec=data['marks'].get(m)
+        if m in marks or not spec or r['description']!=spec['DESCRIPTION']:
+            raise ValueError('duplicate or incorrect schedule entry')
+        marks[m]=int(r['quantity'])
+    if marks!={k:expected[k] for k in data['marks']} or set(expected)-marks.keys():
         raise ValueError('inconsistent installed quantities')
+    if sorted(values['register.csv'],key=lambda x:x['family'])!=sorted(
+            ({k:str(v) for k,v in row.items()} for row in data['clauses']),key=lambda x:x['family']):
+        raise ValueError('requirement or source changed after planning')
     net=Counter()
     stock={}
     items=Counter()
     price_sum=Decimal(0)
     for r in values['bom.csv']:
         code,m,c=r['line_item'],r['for_type_mark'],r['condition']
+        record=data['products'].get(code)
+        if not record or (r['description'],r['unit'])!=(record.name,record.unit):
+            raise ValueError('incorrect catalogue label or unit')
         n=int(r['quantity'])
         if n<=0 or n*Decimal(r['unit_price'])!=Decimal(r['extended_price']):
             raise ValueError('wrong extension')
@@ -324,11 +400,16 @@ def replay(raw,data):
             price_sum+=Decimal(r['extended_price'])
     if items!=data['basket'] or price_sum!=data['total'] or set(net)!=set(stock):
         raise ValueError('allocation error')
+    if 'holds' in data:
+        listings.check(data['marks'],data['pairs'],data['products'],items,data['holds'],
+                       values['basis.md'].decode('utf-8'))
     for r in values['bom.csv']:
         code=r['line_item']
         product=data['products'][code]
+        # The unique smallest multiple which covers demand plus spares.
+        required=(100+data['spare'])*net[code]
         if (product.price(net[code])!=Decimal(r['unit_price']) or stock[code]%product.carton or
-            stock[code]*100<(100+data['spare'])*net[code]):
+            not (stock[code]-product.carton)*100<required<=stock[code]*100):
             raise ValueError('tier or stock error')
     return dict(installed=sum(expected.values()),pairs=len(data['pairs']),products=len(net),
                 total=str(price_sum),drawn=data['stats']['drawn'],keyed=data['stats']['keyed'])

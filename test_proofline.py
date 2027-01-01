@@ -98,6 +98,24 @@ class Fake:
 
 
 class TestLoop(unittest.IsolatedAsyncioTestCase):
+    async def test_old_output(self):
+        target='/workspace/output/issued.zip'
+        class Job(Fake):
+            instruction='Deliver '+target+' with the requested revision.'
+            workdir='/workspace'
+            async def exec(self,command,timeout):
+                if 'OPENING_ONLY=True' in command:
+                    return dict(exit_code=0,output=json.dumps({target:dict(sha='a'*64,body='b'*64)}))
+                if command.startswith('python3 -c '):
+                    return dict(exit_code=0,output=json.dumps({target:dict(ok=True,sha='c'*64,
+                                body='b'*64,check='reopened')}))
+                return dict(exit_code=0,output='pressure test')
+        a=Proofline(Job())
+        await a.read_starting_state()
+        self.assertIn('same extracted content',await a.verify([target],'readback'))
+        self.assertIn('template',await a.audit())
+        self.assertFalse(await a.audit())
+
     async def test_unit_repair(self):
         a = Proofline(Fake())
         args = dict(source=4000,source_unit="N",delivered=4000,delivered_unit="kN",

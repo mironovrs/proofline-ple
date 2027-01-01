@@ -1,5 +1,5 @@
 """Coordination envelopes. All plans and calculations use millimetres and finished-floor datum."""
-from dataclasses import dataclass
+from collections import Counter
 import itertools
 import math
 
@@ -100,9 +100,9 @@ def groupings(rows,reach):
         for others in groupings(rows[i:],reach):yield [subset]+others
 
 
-def plan(p,kind,items,w,d,z,feed,coverage,reach):
+def station_plan(p,kind,items,w,d,z,feed,coverage,reach):
     """Minimum installed length among branch-and-spine groupings with a discrete lateral search."""
-    rows=p['rows']
+    rows=[dict(r) for r in p['rows']]
     ceiling=z>0
     wet=kind=='CHW'
     lower=p['perimeter']
@@ -164,6 +164,19 @@ def plan(p,kind,items,w,d,z,feed,coverage,reach):
         if best is None or score<best[0]:best=(score,picked)
     if best is None:raise ValueError('no viable lateral grouping')
     branches=best[1]
+    return segments_for(kind,w,d,z,feed,vx,branches)
+
+
+def plan(p,kind,items,w,d,z,feed,coverage,reach):
+    import spines
+    vx,branches,length=spines.search(p,kind,items,w,d,z,feed,coverage,reach)
+    segments=segments_for(kind,w,d,z,feed,vx,branches)
+    if not math.isclose(sum(it['properties']['Length_mm'] for it in segments),length,abs_tol=.001):
+        raise ValueError('length mismatch')
+    return segments
+
+
+def segments_for(kind,w,d,z,feed,vx,branches):
     ys=[q[1] for q in branches]+[feed]
     segments=[]
     def segment(x,y,x1,y1):
@@ -181,7 +194,7 @@ def plan(p,kind,items,w,d,z,feed,coverage,reach):
     return segments
 
 
-def route(p,coverage=.86,reach=2500):
+def route(p,coverage=.86,reach=2500,planner=plan):
     items=geometry(p)
     tray_w,tray_h=p['tray']
     bus_w,bus_h=p['bus']
@@ -195,7 +208,7 @@ def route(p,coverage=.86,reach=2500):
     for typ,w,h,z,feed in [('Tray',tray_w,tray_h,tray_z,p['power_entry']),
                      ('Busway',bus_w,bus_h,bus_z,p['power_entry']),
                      ('CHW',water,water,water_z,p['water_entry'])]:
-        new=plan(p,typ,items,w,h,z,feed,coverage,reach)
+        new=planner(p,typ,items,w,h,z,feed,coverage,reach)
         if typ=='CHW':
             for e in new:
                 e['properties'].update(OuterDiameter_mm=p['od'],Insulation_mm=p['insulation'])
@@ -210,6 +223,14 @@ def check(p,items,reach=2500,threshold=.80):
     margin=math.inf
     for kind in ('Tray','CHW','Busway'):
         s=[e for e in items if e['kind']==kind]
+        if not s:raise ValueError('missing service')
+        for it in s:
+            axis=it['properties']['Axis']
+            if axis not in ('X','Y') or not all(math.isfinite(x) for x in it['center']+it['size']):
+                raise ValueError('bad axis or coordinate')
+            if min(it['size'])<=0 or not math.isclose(it['size'][axis=='Y'],
+                      it['properties']['Length_mm'],abs_tol=.001):
+                raise ValueError('inconsistent service length')
         b=list(map(box,s))
         feed=p['water_entry' if kind=='CHW' else 'power_entry']
         reached={i for i,a in enumerate(b) if a[0][0]<=1 and a[1][0]<=feed<=a[1][1]}
@@ -220,7 +241,7 @@ def check(p,items,reach=2500,threshold=.80):
             span=row['end']-row['x']
             extent=max([0]+[min(row['end'],bb[0][1])-max(row['x'],bb[0][0]) for it,bb in zip(s,b)
                      if abs(it['center'][1]-row['y'])<=reach and it['properties']['Axis']=='X'])
-            if extent/span<threshold:raise ValueError('insufficient coverage')
+            if span<=0 or extent/span<threshold-1.e-9:raise ValueError('insufficient coverage')
             margin=min(margin,extent/span)
         if kind=='CHW':
             for cooler in (i for i in items if i['kind']=='CRAH'):
@@ -229,6 +250,11 @@ def check(p,items,reach=2500,threshold=.80):
                          for ((x0,x1),(y0,y1),_) in b)
                 if dist>reach:raise ValueError('cooler reach')
         for bb in b:
+            (x0,x1),(y0,y1),_=bb
+            dx,dy=p.get('recess',(0,0))
+            if (min(x0,y0)<-1.e-6 or x1>p['width']+1.e-6 or y1>p['height']+1.e-6 or
+                  (dx and dy and x1>p['width']-dx+1.e-6 and y1>p['height']-dy+1.e-6)):
+                raise ValueError('route outside floor outline')
             if bb[2][0]<0 and (bb[2][1]>-p['panel'] or bb[2][0]<p['slab']):
                 raise ValueError('plenum')
             if bb[2][0]>=0 and (bb[2][0]<p['headroom'] or bb[2][1]>p['soffit']):
@@ -249,8 +275,9 @@ def taps(p,items):
     """Branch take-offs at the nearest projected load, with no fabricated drop through a floor."""
     for service in ('Tray','CHW','Busway'):
         candidates=[it for it in items if it['kind']==service and it['properties']['Axis']=='X'
-                    and it['properties']['Length_mm']>p['tile']*2]
+                    and it['properties']['Length_mm']>=40 and box(it)[0][0]>1]
         targets=[it for it in items if it['kind']==('CRAH' if service=='CHW' else 'Rack')]
+        if targets and not candidates:raise ValueError('no eligible take-off')
         groups={}
         for it in targets:
             x,y,z=it['center']
@@ -266,23 +293,68 @@ def taps(p,items):
             y,z=b['center'][1:]
             r=b['size'][2]/2
             height=15 if z<0 else min(5,z-r-p['headroom'])
-            if height<=0:continue
+            if height<=0:raise ValueError('insufficient take-off clearance')
             center=[xx,y,z+(r+height/2)*(1 if z<0 else -1)]
             yield dict(kind='Tap',tag=tag+'-T'+str(xx),center=center,size=[16,16,height],turn=False,
-                       properties=dict(Service=service,Branch=tag,Serves=', '.join(loads)[:240]))
+                       properties=dict(Service=service,Branch=tag,Serves=', '.join(loads)))
+
+
+def inspect_taps(items,connections,reach):
+    """Reconstruct load assignments from the properties going to the IFC file."""
+    catalog={it['tag']:it for it in items}
+    if len(catalog)!=len(items):raise ValueError('repeated equipment tag')
+    expected=Counter((k,it['tag']) for it in items for k in
+             {'CRAH':('CHW',),'Rack':('Tray','Busway')}.get(it['kind'],()))
+    found=Counter()
+    far={}
+    for tap in connections:
+        props=tap['properties']
+        branch=catalog.get(props['Branch'])
+        service=props['Service']
+        if not branch or branch['kind']!=service or branch['properties']['Axis']!='X' or (
+              abs(clearance(box(tap),box(branch)))>.01):
+            raise ValueError('unattached take-off')
+        x,y,_=tap['center']
+        for tag in props['Serves'].split(', '):
+            if (service,tag) not in expected:raise ValueError('unexpected load assignment')
+            found[service,tag]+=1
+            x0,y0,_=catalog[tag]['center']
+            far[service]=max(far.get(service,0),math.hypot(x0-x,y0-y))
+    if found!=expected or far.get('CHW',0)>reach:raise ValueError('take-off coverage')
+    return dict(connectors=len(connections),load_assignments=sum(found.values()),
+                maximum_plan_offset_mm=far)
+
+
+def coordinated(p,coverage,reach,planner):
+    items=route(p,coverage,reach,planner)
+    stats=check(p,items,reach,coverage)
+    connections=list(taps(p,items))
+    stats['terminals']=inspect_taps(items,connections,reach)
+    if collisions(items+connections):raise ValueError('conflict at a take-off')
+    from laterals import lower
+    stats['relaxed_minimum_mm']={kind:lower(p['rows'],coverage,reach,
+                                p['water_entry' if kind=='CHW' else 'power_entry'])
+                                for kind in stats['lengths']}
+    if any(v>stats['lengths'][k]+.001 for k,v in stats['relaxed_minimum_mm'].items()):
+        raise ValueError('inconsistent routing bound')
+    stats['planning_coverage']=coverage
+    stats['routing_method']=planner.__name__
+    return items,connections,stats
 
 
 def design(p,threshold=.80,reach=2500):
-    items=route(p,min(1,threshold+.06),reach)
-    stats=check(p,items,reach,threshold)
+    coverage=min(1.,threshold+.06)
+    try:
+        items,connections,stats=coordinated(p,coverage,reach,plan)
+    except ValueError:
+        if len(p['rows'])>14:raise
+        items,connections,stats=coordinated(p,coverage,reach,station_plan)
     w,h,t=p['width'],p['height'],p['panel']
     dx,dy=p['recess']
     ring=[(0,0),(w,0)]+([(w,h-dy),(w-dx,h-dy),(w-dx,h)] if dx and dy else [(w,h)])+[(0,h)]
     floor=dict(kind='AccessFloor',tag='Access floor',center=[0,0,-t/2],size=[w,h,t],turn=False,
                outline=ring,properties=dict(Tile_mm=p['tile'],PlenumDepth_mm=-p['slab']))
-    connections=list(taps(p,items))
     all_objects=items+connections
-    if collisions(all_objects):raise ValueError('conflict at a take-off')
     longest=max(it['properties']['Length_mm'] for it in items if it['kind']=='Busway')
     record={
         'A-101':f"Plan {w} × {h} mm. Recess {dx} × {dy} mm. Grid tile {p['tile']} mm. Column axes from grid chain.",
@@ -305,9 +377,13 @@ def design(p,threshold=.80,reach=2500):
     return dict(items=all_objects,floor=floor,reconcile=record),stats
 
 
-def script(design):
+def script(design,model_path='output/model.ifc',ledger='reconciliation.json'):
     import json
     from pathlib import Path
     source=Path(__file__).with_name('ifc_issue.py').read_text(encoding='utf8')
+    from briefpaths import clean
+    if (not clean(model_path) or not model_path.startswith('output/') or
+            not clean(ledger) or '/' in ledger):raise ValueError('generator names')
+    source=source.replace("'output/model.ifc'",repr(model_path)).replace("'reconciliation.json'",repr(ledger))
     data=json.dumps(design,ensure_ascii=True,separators=(',',':'),allow_nan=False)
     return ('DATA='+repr(data)+'\n'+source).encode('utf-8')

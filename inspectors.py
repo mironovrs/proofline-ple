@@ -7,6 +7,7 @@ import re
 from pathlib import PurePosixPath
 import recordset as rs
 import evidence
+import key_search
 
 
 def image(raw,ext,page,rect):
@@ -36,7 +37,8 @@ def image(raw,ext,page,rect):
 
 
 def cad(raw,query,limit):
-    model=rs.dxf(raw).modelspace()
+    doc=rs.dxf(raw)
+    model=doc.modelspace()
     counts=collections.Counter()
     result=[]
     terms=set(evidence.words(query))
@@ -50,12 +52,17 @@ def cad(raw,query,limit):
             pos=e.dxf.insert
             result.append(f'{layer} {kind} ({pos.x:.5g},{pos.y:.5g}) {v}')
     if terms:result.sort(key=lambda t:-len(terms&set(evidence.words(t))))
-    return ('DXF drawing units. Verify scale and block transforms.\n'+
+    geometry=''
+    if re.search(r'length|arc|curve|centre|center|scale|route|take.?off|quantit|distance|geometr|pipe|conduit|cable|duct',query,re.I):
+        import cad_paths
+        try:geometry=cad_paths.overview(doc,query)+'\n'
+        except Exception as exc:geometry='Length survey unavailable ('+type(exc).__name__+'). Check the geometry separately.\n'
+    return (geometry+'Direct model-space objects. Verify scale and block transforms.\n'+
             '\n'.join(f'{k[0]} {k[1]} × {v}' for k,v in counts.most_common(45))[:2700]+
             '\n'+'\n'.join(result)[:limit])
 
 
-async def inspect(agent,path,query='',page=1,crop=(),visual=False):
+async def inspect(agent,path,query='',page=1,crop=(),visual=False,paired_units=None):
     import engine
     from engineering import consult
     if not isinstance(path,str) or not path or not isinstance(query,str) or not 1<=int(page)<=1800:
@@ -63,6 +70,15 @@ async def inspect(agent,path,query='',page=1,crop=(),visual=False):
     raw=await agent.session.read_file(agent.path(path))
     name=PurePosixPath(path).name
     ext=PurePosixPath(path).suffix.lower()
+    if paired_units is not None:
+        import column_pair,hashlib
+        if (ext!='.pdf' or visual or crop or not isinstance(paired_units,list) or len(paired_units)!=2
+                or not query or len(raw)>12_000_000):
+            raise ValueError('use a vector PDF, one row label, one page and two printed units')
+        i,left,right=await asyncio.to_thread(column_pair.read,raw,query,*paired_units,'','',int(page))
+        return (f'{name}, page {i}. Aligned with {query!r}: {left} {paired_units[0]} and '
+                f'{right} {paired_units[1]}. Rounding intervals overlap. '
+                'Check the applicable row and edition separately. Source SHA-256 '+hashlib.sha256(raw).hexdigest())
     if ext in {'.png','.jpg','.jpeg','.tif','.tiff','.webp','.bmp'} or (ext=='.pdf' and (visual or crop)):
         im=await asyncio.to_thread(image,raw,ext,int(page),crop)
         if engine.MODEL.startswith('gemini-') and visual:
@@ -94,22 +110,18 @@ async def inspect(agent,path,query='',page=1,crop=(),visual=False):
             finally:doc.close()
     idx=evidence.Index()
     await asyncio.to_thread(idx.insert,name,evidence.blocks(name,raw))
-    return idx.search(query or agent.session.instruction,14800) or 'No supported text. Try visual or task tools.'
+    if query:return await asyncio.to_thread(key_search.report,idx,query,14800)
+    return idx.search(agent.session.instruction,14800) or 'No supported text. Try visual or task tools.'
 
 
 async def search(agent,folder,query):
     if not isinstance(query,str) or not query.strip():raise ValueError('a search phrase is required')
-    idx=getattr(agent,'document_index',None)
+    shelf=getattr(agent,'shelf',None)
     base=agent.path(folder) if folder else agent.session.workdir
     base=base.rstrip('/')
     if base in {'','/app','/home','/etc','/tmp'} or '..' in PurePosixPath(base).parts:
         raise ValueError('choose the project subdirectory')
-    if not idx or base!=getattr(agent,'index_base',agent.session.workdir):
+    if not shelf or base!=shelf.base:
         records=await rs.Records.inventory(agent,base)
-        idx=await evidence.collect(agent,records,query+' '+agent.session.instruction,
-                                   max_docs=30,max_bytes=45000000,seconds=75)
-        agent.document_index=idx
-        agent.index_base=base
-    return (f'Indexed {len(idx.titles)} readable records. Partial retrieval, check missing records manually. '
-            'Cached input excerpts only. Reopen edited files separately.\n'+idx.catalog(2700)+
-            '\n'+idx.search(query,11800)+'\nIssues '+str(idx.errors[:6])[:380])
+        shelf=agent.shelf=key_search.Shelf(records,base)
+    return await shelf.lookup(agent.session,query)

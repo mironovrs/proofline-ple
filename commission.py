@@ -5,6 +5,9 @@ import re
 from circuits import (trace,standard,treat,allocation,plan,ledger,occupancies,supply,split_time)
 from recordset import plain,numeric,lookup
 from issue import bundle,reopen
+from reservations import retained
+from cost_shares import apportioned, table as allocation_table
+from water_audit import peak_note
 
 
 def rounded(value):
@@ -31,7 +34,7 @@ def matrix(cid,g,c,l):
     for k,v in l['metals'].items():
         add('DISCHARGE',k+' total','accredited laboratory metals panel','<=',v,'mg/L','Local limits','SW-03')
     add('TURNOVER','inhibitor residual as SiO2','silicate photometry','>=',c['silica'][0],'ppm','6-2.2.5')
-    add('TURNOVER','total aerobic bacteria','certified laboratory count, strict upper limit','<=',
+    add('TURNOVER','total aerobic bacteria','certified count, exclusive bound, reject equality','upper limit',
         c['bacteria'],'CFU/mL','Table 6-3')
     if g['copper']:
         add('TURNOVER','tolyltriazole','azole test','>=',c['azole'],'ppm','6-2.2.5')
@@ -84,6 +87,8 @@ def register(rec,groups,c,l,pumps,products):
       ('3.10 c','Allocate water cost at the programme average','pooled'),
       ('3.10 d','Effluent charge by disposal route','meter or haul'),
       ('3.10 e','Round packaging per dose','ceiling'),
+      ('3.10 a','Share a rental charge by time held within each day','unit hours'),
+      ('3.10 b','Share a shift by attended time spread over each reservation','attendance hours'),
       ('3.10 f','Hydro pump and transfer tanks in mobilisation','included')]:
         rule(spec,section,topic,value)
     rule('M-601','Note 2','Flow and developed length use a single leg','per leg')
@@ -96,7 +101,7 @@ def register(rec,groups,c,l,pumps,products):
         rule('M-602','Note '+str(i),desc,2 if i==1 else 'equipment schedule')
     rule('M-603','Note 1','Close line membership at drawing boundaries','tie-in pair')
     rule('M-603','Note 2','Locate temporary connections','tie-in valves')
-    rule(admin,'1.7','Maximum commissioning crews',numeric(r'No more than (\d+) crews',plain(rec.text('^SW-.*Construction_Water'))))
+    rule('SW-01','Crew limit','Maximum commissioning crews',numeric(r'No more than (\d+) crews',plain(rec.text('^SW-.*Construction_Water'))))
     for doc,clause,topic,value in [
             ('SW-01','1','Metered price per thousand gal',l['rates'][0]),
             ('SW-01','2','Delivered price per thousand gal',l['rates'][1]),
@@ -159,8 +164,13 @@ def register(rec,groups,c,l,pumps,products):
         rule(pipe,clause,name,value)
     for q in sorted({p.roughness for g in groups.values() for p in g['pipes']}|{p.hose.roughness for p in pumps.values()}):
         rule(pipe,'2.2','Material absolute roughness in feet',q)
-    for clause,name in [('1.3','Require the cited test record'),('1.7','Coordinate utility capacity'),('1.9','Clear deficiencies before release')]:
-        rule(admin,clause,name)
+    repeat=[k for k,g in groups.items() if not g['accepted']]
+    rule(admin,'1.3','Require the cited test record',
+         f'{len(groups)-len(repeat)} accepted, {len(repeat)} require witnessed tests')
+    rule(admin,'1.7','Coordinate utility capacity',
+         f"{l['meter']:g} gal/day before exceptions plus up to {l['supplemental']:g} gal/day delivered")
+    rule(admin,'1.9','Clear deficiencies before release',
+         'Block turnover until all test results and corrective actions are signed off')
     for section,name,value in [
       ('5-3.6','Minimum velocity ft/s for foulant suspension',
        numeric(r'sufficient water velocity \(([\d.]+) feet per second',plain(rec.text('^UFC_3-230-')))),
@@ -231,6 +241,7 @@ def register(rec,groups,c,l,pumps,products):
         rule('M-603','Valve and Tie-In Schedule','Use indicated limits','/'.join(g['ties']),k)
         rule(g['sheet'],'Tie-in limits','Coverage of line tags',len(g['lines']),k)
         rule(g['iso'],'High point','Static lift ft',g['lift'],k)
+        rule(g['iso'],'Low point drain','Sampling point in the circulating path',g['drain'],k)
         rule('CX-02',g['chart'] or 'Test record','Hydro evidence status','accepted' if g['accepted'] else 'test due',k)
         if g['accepted']:rule(g['chart'],'Hold','Confirmed hold minutes',g['hydro']*60,k)
         for eq in g['equipment']:
@@ -266,7 +277,7 @@ def report(groups,c,l,pumps,events,water,work,cost,mesh,review):
     combined=c['chloride']+c['sulfate']
     exclusion=('rules out the nitrite option' if combined>c['nitrite_limit']
                else 'does not by itself exclude the nitrite option')
-    retained=', '.join(g['chart'] for g in groups.values() if g['accepted'])
+    accepted_charts=', '.join(g['chart'] for g in groups.values() if g['accepted'])
     pieces=[f"""# Commissioning sequence and design basis
 
 This is a simulated design for qualified review. Do not release equipment for service from this calculation alone.
@@ -277,7 +288,7 @@ Use {c['doc']} for the closed treatment program. Set aside the cancelled 2005 do
 
 SW-03 revision {l['valid']} changes the authorized total from {l['old_cap']:,.0f} to {l['cap']:,.0f} gal. This supersedes the older volume in the RFI. Keep the local limits, the tanker quotation and the sampling conditions. Use the site instructions for meter restrictions and delayed pump delivery. The water allocation is a tariff boundary. Daily draw cannot exceed that day's meter allowance plus {l['supplemental']:,.0f} gal.
 
-The partial test log is insufficient on its own. Accept the corroborated charts {retained}. Missing or unconfirmed evidence for {missing} triggers a test before cleaning. Keep isolation boundaries locked, install the dedicated hydrostatic test pump, vent high points, provide rated relief and obtain a witnessed pressure and leakage record. Do not use the flush skids for proof testing. Stop on any unverified rating.
+The partial test log is insufficient on its own. Accept the corroborated charts {accepted_charts}. Missing or unconfirmed evidence for {missing} triggers a test before cleaning. Keep isolation boundaries locked, install the dedicated hydrostatic test pump, vent high points, provide rated relief and obtain a witnessed pressure and leakage record. Do not use the flush skids for proof testing. Stop on any unverified rating.
 
 ## Circulation and end points
 
@@ -285,7 +296,7 @@ The supply certificate gives chloride of {c['chloride']:g} and sulfate of {c['su
 
 Use the fitted tie-in bypasses and the {mesh:g} mesh temporary strainer. Keep debris out of the protected devices. Verify positive isolation and provide fine filtration to each more restrictive particle rating. Bound the temperature and differential pressure by each equipment schedule limit. Clean baskets at every drain and remove temporary strainers and bypasses before turnover. Return each component to service under its own flow limit. The declared skid duty applies to the temporary circulation path.
 
-I divided flow between parallel legs, solved the Colebrook equation and added equivalent fitting lengths, straight main losses, unreplaced component losses, lift and branch accessories. Each parallel skid sees its own flow and its own hose and strainer. Maintain the selected velocity through every displacement. Occupied time includes scheduled pauses under reservation. Keep cleaning circulation continuous for at least {c['contact']:g} h. Do not count unoccupied gaps toward contact.
+I divided flow between parallel legs, solved the Colebrook equation and added equivalent fitting lengths, straight main losses, unreplaced component losses, lift and branch accessories. Each parallel skid sees an equal share of flow and its own hose and strainer. I reserve 1% of available head on every branch and report the pair of heads at the smallest remaining margin. Check balancing and the field pump curves before operation. Maintain the selected velocity through every displacement. Occupied time includes scheduled pauses under reservation. Keep cleaning circulation continuous for at least {c['contact']:g} h. Do not count unoccupied gaps toward contact.
 
 Use the chemical schedule for each circuit. Base active additions on the full system volume, including bypassed equipment. The cleaning product uses a volumetric rate. The supply hardness of {c['hardness']:g} mg/L exceeds the {c['soft']:g} mg/L trigger. Provide softening and confirm the treated supply before use. Verify the laboratory ions before selecting any alternate program. Use polysilicate-azole under the closed-system paragraph, including for aluminium. Avoid alkaline cleaning of zinc and aluminium surfaces. Use the intersection of pH limits for copper and silicate. Treat the printed duration units in the azole dosage column as a dimensional conflict and confirm the active residual with the supplier before dosing.
 
@@ -302,21 +313,29 @@ Maintain a written hazard communication program with a chemical inventory, the s
 The plan costs USD {costs:,.2f} on the stated tariff. Rental accrues once per unit-day and attendance once per occupied crew-shift. Order whole packs separately per dose before summing. The five relative margins below use skid head, rinse conductivity, authorized volume, peak daily draw and panel capacity. The shared meter and discharge constraints use site-wide totals.
 """]
     if 'comparisons' in next(iter(groups.values())):
-        results=next(iter(groups.values()))['comparisons']
+        study=next(iter(groups.values()))
+        results=study['comparisons']
+        blocks,trials,changes,fills=study['translation']
+        labels=('Greedy','No later than greedy','Before retiming','Issued')
         pieces.append('### Calendar trade-off\n\nKeep the same transfer order, treatment and disposal plan. '
                       'Search shift starts and continuous occupancy windows with a bounded set of partial schedules. '
-                      'Charge each distinct unit-day and engaged shift once. These are feasible alternatives, '
-                      'with no claim of global optimality.\n\n'
-                      '| Sequencing policy | End hour | Cost USD |\n|---|---:|---:|\n'+'\n'.join(
-                          f'| {label} | {finish:.3f} | {price+cost["chemicals"]:,.2f} |'
-                          for label,(price,finish) in zip(('Greedy','No later than greedy','Issued'),results)))
+                      'Charge each distinct unit-day and engaged shift once. '
+                      f'Tested {trials} shifts of {blocks} work blocks and {fills} final fill arrangements. '
+                      'The dwell screen counts all hours between passivation and top-up, including idle hours. '
+                      'Minimize total time beyond the treatment window before comparing cost. '
+                      'This is a bounded search.\n\n'
+                      '| Sequencing policy | End hour | Excess dwell h | Cost USD |\n|---|---:|---:|---:|\n'+'\n'.join(
+                          f'| {label} | {finish:.3f} | {over:.3f} | {price+cost["chemicals"]:,.2f} |'
+                          for label,(price,finish),over in zip(labels,results,study['wait_over'])))
+        if study['wait_over'][-1]>0:
+            pieces.append('**Review before issue.** Confirm the extended film period or retime the final fills.')
     pieces.append('### Release evidence\n\nConfirm suspended solids at or below '
                   f'{l["solids"]:g} mg/L by held-batch testing. A modelled concentration does not release a batch. '
                   'Use the authorized off-site route if any applicable condition fails. '
                   'At each drain check and clean the basket. Remove the temporary strainer by TM-4.')
     for k,g in groups.items():
         d=g['duty']
-        margins={'skid head':1-d['required']/d['available'],
+        margins={'skid head':d.get('min_fraction',1-d['required']/d['available']),
                  'rinse':1-g['endpoint']/c['cond_max'],
                  'discharge':1-waste/l['cap'],
                  'daily water':min(1-v/(supply(l,day)+l['supplemental']) for day,v in water.items()),
@@ -329,6 +348,18 @@ GOVERNING CONSTRAINT {k}: {active} (margin {margins[active]:.7f})
 
 {g['sheet']} and {g['iso']} give {len(g['lines'])} lines and {g['lift']:.1f} ft of lift. The limiting segment is {d['segment']}. The planned {d['flow']:.2f} gpm requires {d['required']:.3f} ft against {d['available']:.3f} ft available. The exponential displacement estimate after {g['n']} passes is {g['endpoint']:.3f} microS/cm at mixing efficiency {g['eta']:.2f}. Reserve {g['hold']/24:g} days for film formation. Use {'transfer from '+g['inlet'] if g['inlet'] else 'fresh makeup for every rinse'}.
 """)
+        if 'next_stop' in d:
+            low,high=d['interval']
+            pieces.append(f"With {len(d['units'])} parallel unit(s) at equal flow and 1% of each unit's head "
+                          f"held in reserve, the planning interval is {low:.5f} to {high:.5f} US gpm. "
+                          f"The next higher flow on that grid fails on {d['next_stop']}. The smallest "
+                          f"reserved head surplus occurs on {d['branch']}. Use the minimum fractional "
+                          "head margin across all active units when comparing different checks. The "
+                          "grid is a calculation convention. Confirm field control and metering resolution.")
+        pieces.append(f"Draw the recirculated sample at {g['drain']} after purging the sampling leg. "
+                      f"Test the held discharge at {l['manhole']} before release. "
+                      f"Elapsed before top-up is {retained(events,k):.3f} hours. "
+                      f"The applicable film window is {g['hold']:g} to {g['hold_max']:g} hours.")
         pieces.append('Relative margins • '+', '.join(f'{key} {v:.6f}' for key,v in margins.items())+'.')
         for item in g['equipment']:
             if item['id'] in g['bypass']:continue
@@ -416,6 +447,14 @@ def issue(rec,calculation,review=''):
                    water_profile=profile,discharge_profile=discharges,power_check=power,
                    chemical_orders=list(orders.values()),cost=amounts)
     note=report(groups,c,l,pumps,events,water,work,costs,mesh,review)
+    note+='\n\n## Supply planning\n\n'+peak_note(schedule,water)
+    parts=apportioned(schedule,{(r['circuit_id'],r['stage']):r for r in flush},chemistry,
+                      groups,pumps,products,c,l,costs)
+    note+=('\n\n## Allocation in USD\n\n'
+           'Allocate each unit-day by hours reserved and each crew-shift by attended hours. '
+           'Spread attendance over occupied time. Apply one blended water price to total draw. '
+           'Each disposal batch and rounded order stays with its circuit. '
+           'Shares and totals round separately for display.\n\n'+allocation_table(parts)+'\n')
     data=bundle({'flush_plan.csv':flush,'chemistry_plan.csv':chemistry,'schedule.csv':schedule,
                  'acceptance_matrix.csv':acceptance,'resources.json':resources,
                  'constraint_register.csv':register(rec,groups,c,l,pumps,products),'MOP.md':note})
@@ -426,6 +465,7 @@ def issue(rec,calculation,review=''):
 def check(data,calculation):
     """Reconstruct periods and transferred volumes from the exported rows."""
     from balance import reconcile
+    from hydraulics import confirm
     identity=['circuit_id','stage']
     plan=dict(left=dict(file='bundle.zip',member='flush_plan.csv',by=identity,
                         product={'water_volume_gal':'US_gal'}),
@@ -433,8 +473,17 @@ def check(data,calculation):
                          product={'water_draw_gal':'US_gal'}),unit='US_gal',tolerance=0)
     if not reconcile(plan,{'bundle.zip':data})['ok']:
         raise ValueError('water ledger differs from the issued schedule')
+    elapsed=dict(mode='equation',inputs=[
+        dict(file='bundle.zip',member='schedule.csv',by=identity,columns={'a':['start_h','h'],'b':['finish_h','h']}),
+        dict(file='bundle.zip',member='flush_plan.csv',by=identity,columns={'t':['duration_h','h']})],
+        left='b-a',right='t',unit='h',sense='==',tolerance='0.0000015')
+    # Three independently rounded fields at six decimals.
+    if not reconcile(elapsed,{'bundle.zip':data})['ok']:raise ValueError('inconsistent duration in printed ledgers')
     doc=reopen(data)
     groups,pumps,c,products,l,events,work,water,cost,n=calculation
+    from water_audit import check_points,check_additions
+    check_points(doc['acceptance_matrix.csv'],groups,c,l)
+    check_additions(doc['chemistry_plan.csv'],groups,products,c)
     def rows(name):return {(r['circuit_id'],r['stage']):r for r in doc[name]}
     jobs=rows('schedule.csv')
     plans=rows('flush_plan.csv')
@@ -449,12 +498,25 @@ def check(data,calculation):
     previous=-1
     held=set()
     attended=set()
+    donors=set()
+    margins=[]
+    prev_by_circuit={}
     for (cid,stage),job in sorted(jobs.items(),key=lambda kv:float(kv[1]['start_h'])):
         g=groups[cid]
         p=plans[cid,stage]
         a=float(job['start_h'])
         b=float(job['finish_h'])
-        if a<0 or b<=a or b>l['due'] or any(release[pre]>a for pre in job['predecessor_ids'].split(',') if pre):
+        deadline={'HYDRO':l['test_due'],'CHEM_CLEAN':l['clean_due'],'HOLD':l['hold_due']}.get(stage,l['due'])
+        if b>deadline+1e-6:raise ValueError('missed milestone')
+        if abs(a-events[cid,stage][0])>1.e-6 or abs(b-events[cid,stage][1])>1.e-6:
+            raise ValueError('issued time differs from the reserved period')
+        predecessors=[prev_by_circuit[cid]] if cid in prev_by_circuit else []
+        if stage=='DRAIN_RINSE' and g['inlet']:predecessors.append(g['inlet']+'-DRAIN_RINSE')
+        if (job['activity_id']!=cid+'-'+stage or job['activity_id'] in release
+            or sorted(filter(None,job['predecessor_ids'].split(',')))!=sorted(predecessors)):
+            raise ValueError('incorrect dependency links')
+        prev_by_circuit[cid]=job['activity_id']
+        if not (0<=a<b<=l['due']) or any(release.get(pre,math.inf)>a for pre in predecessors):
             raise ValueError('predecessor or date conflict')
         release[job['activity_id']]=b
         if stage!='HOLD':
@@ -474,10 +536,7 @@ def check(data,calculation):
             if power>g['kw'] or max(u.available for u in units)>a:raise ValueError('power or delivery')
             q=float(p['flow_gpm'])
             if not math.isclose(q,g['duty']['flow'],abs_tol=1.e-5):raise ValueError('flow basis')
-            if min(u.pressure(q/len(units)) for u in units)<float(p['required_head_ft'])-1e-4:
-                raise ValueError('inadequate head')
-            if min(q/(60*(12**3/231)*line.area) for line in g['pipes'])<g['speed']-1e-6:
-                raise ValueError('velocity')
+            margins.append(confirm(p,g,units,.99))
         min_time=occupancies(g,g['duty']['flow'],c)[stage]
         if b-a+1e-6<min_time or abs(b-a-float(p['duration_h']))>1e-5:
             raise ValueError('occupied time')
@@ -485,15 +544,25 @@ def check(data,calculation):
         if abs(quantity-float(p['water_volume_gal']))>1e-4:raise ValueError('water ledger')
         input_gal+=quantity
         w=float(p['discharge_volume_gal'])
+        batch=work[cid,stage]
+        if (not 0<=quantity<math.inf or not 0<=w<math.inf or p['discharge_route']!=batch['route']
+            or abs(batch['waste']-w)>1e-5 or abs(batch['draw']-quantity)>1e-5):
+            raise ValueError('invalid water source or discharge')
         waste[p['discharge_route']]+=w
         tank[cid]+=quantity-w
-        if p['water_source'].startswith('CASCADE_FROM:'):
-            supplier=p['water_source'].split(':')[1]
-            if g['volume']>groups[supplier]['volume'] or release[supplier+'-DRAIN_RINSE']>a:raise ValueError('cascade')
+        if stage=='DRAIN_RINSE' and g['inlet']:
+            supplier=g['inlet']
+            if (p['water_source']!='CASCADE_FROM:'+supplier or supplier in donors
+                or g['volume']>groups[supplier]['volume'] or groups[supplier]['n']<2
+                or release[supplier+'-DRAIN_RINSE']>a):raise ValueError('cascade')
+            donors.add(supplier)
             tank[supplier]-=g['volume']
             tank[cid]+=g['volume']
-        for d in range(int(a//24),math.ceil(b/24)):
-            days[d]+=quantity*(min(b,24*(d+1))-max(a,24*d))/(b-a)
+        elif p['water_source']!='MAKEUP':
+            raise ValueError('unexpected transfer')
+        if stage!='HOLD':
+            for d in range(int(a//24),math.ceil(b/24)):
+                days[d]+=quantity*(min(b,24*(d+1))-max(a,24*d))/(b-a)
     if any(v>supply(l,d)+l['supplemental']+.001 for d,v in days.items()) or waste['SEWER']>l['cap']+.001:
         raise ValueError('utility ceiling')
     err=max(abs(tank[k]-g['system']) for k,g in groups.items())
@@ -517,13 +586,22 @@ def check(data,calculation):
                   haul=waste['HAUL']*l['haul']/1000,discharge=waste['SEWER']*l['discharge']/1000,
                   chemicals=sum(products[k]['price']*q for k,q in orders.items()))
     expected['total_usd']=math.fsum(expected.values())
+    parts=apportioned(doc['schedule.csv'],plans,doc['chemistry_plan.csv'],groups,pumps,products,c,l,cost|{'chemicals':expected['chemicals']})
+    narrative=doc['MOP.md'].decode('utf-8')
+    if peak_note(doc['schedule.csv'],days) not in narrative:
+        raise ValueError('water planning peak changed')
+    if allocation_table(parts) not in narrative:
+        raise ValueError('inconsistent printed circuit allocations')
     if any(not math.isclose(resources['cost'][name],value,abs_tol=.0051,rel_tol=0) for name,value in expected.items()):
         raise ValueError('reconstructed tariff mismatch')
+    if len(days)!=len(resources['water_profile']) or {r['day'] for r in resources['water_profile']}!=set(days):
+        raise ValueError('day coverage')
     for row in resources['water_profile']:
         d,v=row['day'],row['draw_gal']
-        if abs(row['metered_gal']+row['trucked_gal']-v)>.0001 or abs(v-days[d])>.0001:
+        if (abs(row['metered_gal']+row['trucked_gal']-v)>.0001 or abs(v-days[d])>.0001
+            or abs(row['metered_gal']-min(days[d],supply(l,d)))>.0001):
             raise ValueError('daily water profile mismatch')
     return dict(circuits=len(groups),stages=len(plans),evaluated=n,cost_usd=resources['cost']['total_usd'],
                 closure_gal=round(err,7),volume_gal=round(input_gal,2),sewer_gal=round(waste['SEWER'],2),
                 capacity_gal=l['cap'],max_day_gal=round(max(days.values()),3),max_kw=peak_kw,
-                end_h=round(previous,4),deadline_h=l['due'])
+                end_h=round(previous,4),deadline_h=l['due'],min_reserved_head_ft=round(min(margins),5))

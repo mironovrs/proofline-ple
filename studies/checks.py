@@ -32,7 +32,8 @@ def facade(seed):
              special='right',bay_factor=r.uniform(1,1.4),stiff=np.array([1.,1.05]),
              cases={'X':(90,0.),'T':(0,.12),'U':(90,-.12)},g=r.uniform(15,35,2),
              rod=r.uniform(2,7,4),steel=29000.,wind='Repeatability of the reported means is +/- 0.04 in Cp.',
-             panels={},piers=[],loads={},patch={},weld=3.,embed_spacing=6.,base=.5,
+             panels={},piers=[],loads={},patch={},weld=3.,embed_spacing=6.,base=.5,minimum=2,
+             method=Record(line='W',case='X',points=(.25,.5,.75)),
              ratebar=np.array([6.,8.,9.,10.]),rate=np.array([2.,3.]),strength=np.array([150.,275.]),
              anchor_factor=.65,concrete=145.,tie=19.,tieprice=1500.,weldprice=165.,
              allow=np.array([12.,18.,22.,24.]),maxtravel=.4,maxpier=.8,types=2,cap=20000.,
@@ -86,6 +87,8 @@ def extreme_error(p,m,z):
     mm.force=np.hstack(forces)
     pp=copy(p)
     pp.cases=list(range(mm.force.shape[1]))
+    pp.method=copy(p.method)
+    pp.method.case=pp.cases[0]
     complete=wind.evaluate(pp,mm,z.deck,z.rods,True)
     return max(abs(complete.ratios[k]-v) for k,v in robust.ratios.items())
 

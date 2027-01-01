@@ -1,14 +1,17 @@
 """Reconstruct the cable-module factorial BEFORE a fresh official run.
 
-Use a committed checkout. This tool creates a new local study directory without
-any saved deliverables. It never writes to the original repository or to a run.
-The two cable modules are restored to the common study version. The rest of the
-controller comes from the current revision, including unrelated changes.
+Use a checkout with the published historical commit. This tool creates a new
+local study directory without any saved deliverables. It never writes to the
+original repository or to a run. Keep the historical controller fixed because
+the current calculation and drawing code also changed.
 """
 from pathlib import Path
 import argparse
 import hashlib
 import subprocess
+
+
+REVISION='97a8b48b834a41d20297e945f8a525e678eaaca3'
 
 
 def git(root, *args, data=None):
@@ -40,15 +43,21 @@ def make(dst, wide, exact):
     src = Path(__file__).resolve().parents[1]
     if dst == src or src in dst.parents or dst.exists():
         raise ValueError('supply a new path outside the submission')
+    try:
+        commit=git(src,'rev-parse','--verify',REVISION+'^{commit}').decode().strip()
+    except subprocess.CalledProcessError as e:
+        raise ValueError('use a full local clone with the historical commit '+REVISION) from e
+    if commit!=REVISION:raise ValueError('incorrect historical source')
+    print('Historical control',commit)
     dst.mkdir(parents=True)
     # Copy only tracked source, including the recipe. No dev exports or git history.
-    for raw in git(src, 'ls-tree', '-r', '-z', '--name-only', 'HEAD').split(b'\0'):
+    for raw in git(src, 'ls-tree', '-r', '-z', '--name-only', commit).split(b'\0'):
         if not raw or raw.split(b'/')[0] in (b'artifacts', b'runs'):
             continue
         rel = raw.decode('utf-8')
         out = dst / rel
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(git(src, 'show', 'HEAD:'+rel))
+        out.write_bytes(git(src, 'show', commit+':'+rel))
     git(dst, 'init', '-q')
     module = dst / 'cable_issue.py'
     extended = module.read_text('utf-8')

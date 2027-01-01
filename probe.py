@@ -129,6 +129,64 @@ def package(z,level):
     return f'{len(entries)} files. '+', '.join(notes)[:560]
 
 
+def contents_key(path):
+    """Compare small packages independent of ZIP order, timestamps and compression.
+
+    An advisory identity test, never evidence of a correct or incorrect design.
+    No OOXML relations are followed and no archive is extracted.
+    """
+    p=Path(path)
+    if p.suffix.lower() not in {'.zip','.docx','.xlsx','.pptx'}:return ''
+    try:
+        with zipfile.ZipFile(p) as z:
+            parts=directory(z,24*1024**2)
+            if len(parts)>1600:return ''
+            office=p.suffix.lower()!='.zip'
+            rows=[]
+            for entry in parts:
+                if office and entry.filename in ('docProps/core.xml','docProps/app.xml'):continue
+                h=hashlib.sha256()
+                with z.open(entry) as stream:
+                    while data:=stream.read(1<<16):h.update(data)
+                rows.append([entry.filename,h.hexdigest()])
+        if not rows:return ''
+        return hashlib.sha256(json.dumps(sorted(rows)).encode()).hexdigest()
+    except Exception:return ''
+
+
+def opening(paths):
+    """Fingerprint only existing, explicitly named project delivery paths."""
+    records={}
+    remaining=24*1024**2
+    for path in paths[:12]:
+        p=Path(path)
+        try:
+            if not p.is_absolute() or p.resolve()!=p or not p.is_file():continue
+            info=p.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or
+                  info.st_size>min(8*1024**2,remaining)):continue
+            if not info.st_size and p.suffix.lower() not in ('.py','.ifc'):continue
+            remaining-=info.st_size
+            raw=p.read_bytes()
+            if len(raw)!=info.st_size:continue
+            records[path]=dict(sha=hashlib.sha256(raw).hexdigest(),body=contents_key(p))
+        except (OSError,ValueError,RuntimeError):continue
+    return records
+
+
+def same_at_start(start,now):
+    """Report exact equality before considering container-level equivalence."""
+    matches={}
+    for name,current in now.items():
+        old=start.get(name)
+        if not old or not current.get('ok'):continue
+        if old.get('sha') and current.get('sha')==old['sha']:
+            matches[name]='same file bytes'
+        elif old.get('body') and current.get('body')==old['body']:
+            matches[name]='same extracted content'
+    return matches
+
+
 def inspect(path, level=4):
     p = Path(path)
     try:
@@ -174,6 +232,8 @@ def inspect(path, level=4):
             text = p.read_text(encoding="utf-8-sig")
             note=text_summary(ext,text,level)
         result=dict(ok=True, sha=digest, check=note, size=info.st_size)
+        if path in globals().get('CONTENT_KEYS',()) and info.st_size<=8*1024**2:
+            result['body']=contents_key(p)
         contract=globals().get('CHECKLIST',{}).get(str(path))
         if contract:
             try:result['contract_review']=globals()['review_contract'](path,contract)
@@ -184,4 +244,7 @@ def inspect(path, level=4):
 
 
 if __name__ == "__main__":
-    print(json.dumps({p: inspect(p) for p in sys.argv[1:]}))
+    if globals().get('OPENING_ONLY',False):
+        print(json.dumps(opening(sys.argv[1:])))
+    else:
+        print(json.dumps({p: inspect(p) for p in sys.argv[1:]}))

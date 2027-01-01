@@ -9,7 +9,9 @@ import io
 import math
 import re
 from hydraulics import Pipe,Pump,envelopes,rinses,product_dose
+from reservations import ledger,split_time,supply
 from recordset import plain,lookup,numeric,number,pages
+from water_audit import drain_label
 
 COLLECT=[r'^task\.md$',r'^M-(?:60\d|ISO|PID)',r'^(?:CX|VD|SI|SW|RFI|TR)-',
          r'^(?:01_91|23_21|23_25|UFC_3-230|40_CFR_403|29_CFR_1910|DOE-HDBK|E-701|C-101)']
@@ -110,7 +112,7 @@ def tie_groups(rec):
                 m=re.search(s+r'''\s*([+-]?\d+)'[- ]([\d.]+)"''',block)
                 return int(m[1])+number(m[2])/12
             groups[cid].update(lift=elev(r'HIGH POINT EL\.')-elev(r'TIE-IN EL\.'),
-                               drain=lookup(r'DRAIN\s+(\S+)',block),iso=f.name.split('_')[0])
+                               drain=drain_label(block),iso=f.name.split('_')[0])
     return dict(sorted(groups.items()))
 
 
@@ -173,10 +175,10 @@ def trace(rec):
                 restrictions.append((e['dp'],e['flow'],e['limit']))
             else:bypass.append(e['id'])
         capacity=power[g['loc']]
-        choices=envelopes(pipes,list(pumps.values()),restrictions,g['lift'],viscosity,speed,screen,capacity)
+        choices=envelopes(pipes,list(pumps.values()),restrictions,g['lift'],viscosity,speed,screen,capacity,.99)
         if not choices:raise ValueError('no hydraulic envelope '+cid)
         g.update(volume=flush,system=total,bypass=bypass,options=choices,kw=capacity,
-                 speed=speed,bank=bank,pipes=pipes)
+                 speed=speed,bank=bank,pipes=pipes,nu=viscosity,screen=screen,losses=restrictions)
     return groups,pumps
 
 
@@ -278,6 +280,8 @@ def treat(rec,groups,criteria):
         pH1=(max(f[2],az[2] if copper else f[2]),min(f[3],az[3] if copper else f[3]))
         pH2=(max(c['service'][0],pH1[0]),min(c['service'][1],pH1[1],c['service_limit']))
         days=max(f[4],az[4] if copper else f[4])
+        last=min(f[5],az[5] if copper else f[5])
+        if days>last:raise ValueError('incompatible film development times')
         if max(pH1[0],pH2[0])>min(pH1[1],pH2[1]) or m[0]<f[0]:raise ValueError('incompatible treatment')
         program='Polysilicate-Azole'
         def step(stage,product,target,ph,ref,added=None,qty=None):
@@ -307,7 +311,7 @@ def treat(rec,groups,criteria):
                 tail=notes.split('total '+name+' taken up')[1].split('on other circuits')[0]
                 metals[name]=numeric(r'([\d.]+) mg/L for '+code,tail)
         g.update(copper=copper,aluminium=aluminium,zinc=zinc,spent=spent,spentph=spentph,eta=eta,
-                 n=n,endpoint=endpoint,chem=steps,hold=days*24,metals=metals)
+                 n=n,endpoint=endpoint,chem=steps,hold=days*24,hold_max=last*24,metals=metals)
     return {r['code']:r for r in products}
 
 
@@ -350,28 +354,20 @@ def allocation(rec):
                 clean_due=date('chemical clean'),hold_due=date('film formation'),due=date('turned over'))
 
 
-def split_time(a,b,period):
-    """Yield the exact occupied fraction of each touched period."""
-    if b<=a:raise ValueError('nonpositive occupancy')
-    for day in range(math.floor(a/period),math.ceil(b/period)):
-        share=min(b,(day+1)*period)-max(a,day*period)
-        if share>1e-8:yield day,share/(b-a)
-
-
-def supply(limits,day):
-    return limits['exceptions'].get(day,limits['meter'])
 
 
 def stages(groups,criteria,limits):
     """One-use matching of clean rinse streams by nonincreasing displacement volume."""
-    sequence=sorted(groups,key=lambda k:-groups[k]['volume'])
+    sequence=sorted(groups,key=lambda k:(-groups[k]['volume'],groups[k]['n']<2))
     work={}
     effluent=0.
     for i,k in enumerate(sequence):
         g=groups[k]
         v=g['volume']
-        inlet=sequence[i-1] if i else None
-        outlet=sequence[i+1] if i+1<len(sequence) else None
+        if g['n']<1 or v<=0 or g['system']<v:raise ValueError('invalid rinse volume')
+        # A single pass is retained for turnover. It cannot also supply a neighbour.
+        inlet=sequence[i-1] if i and groups[sequence[i-1]]['n']>=2 else None
+        outlet=sequence[i+1] if i+1<len(sequence) and g['n']>=2 else None
         donated=groups[outlet]['volume'] if outlet else 0
         if donated>v:raise ValueError('insufficient cascade')
         g.update(inlet=inlet,outlet=outlet,donated=donated)
@@ -415,26 +411,6 @@ def occupancies(g,q,c):
                 FINAL_FILL=(g['system']-g['volume'])/(60*q)+c['circulate'])
 
 
-def ledger(events,work,pumps,limits):
-    water=defaultdict(float)
-    shifts=defaultdict(float)
-    rentals=defaultdict(float)
-    for (cid,stage),(a,b,duty) in events.items():
-        if stage=='HOLD':continue
-        for day,frac in split_time(a,b,24):
-            water[day]+=work[cid,stage]['draw']*frac
-            if duty:
-                for unit in duty['units']:rentals[unit,day]+=frac*(b-a)
-        for shift,frac in split_time(a,b,12):shifts[shift]+=frac*(b-a)
-    trucked=sum(max(0,x-supply(limits,d)) for d,x in water.items())
-    if (any(x>supply(limits,d)+limits['supplemental']+.00001 for d,x in water.items()) or
-           max(shifts.values(),default=0)>12.00001 or max(rentals.values(),default=0)>24.00001):
-        raise ValueError('utility, crew or plant limit')
-    total=sum(water.values())
-    cost=dict(skid_rental=sum(pumps[k].rent for k,d in rentals),
-              attended_shifts=len(shifts)*limits['shift_price'],
-              water=((total-trucked)*limits['rates'][0]+trucked*limits['rates'][1])/1000)
-    return water,shifts,rentals,cost
 
 
 def plan(groups,criteria,limits,pumps):

@@ -55,3 +55,16 @@ class CalendarTests(unittest.TestCase):
         self.assertLessEqual(groups['p']['comparisons'][1][1],106)
         self.assertEqual(set(events),set(final[0]))
         self.assertGreaterEqual(final[0]['q','DRAIN_RINSE'][0],final[0]['p','DRAIN_RINSE'][1])
+
+    def test_workface_and_retained_volume(self):
+        groups={k:dict(volume=v,system=v+20,n=n,accepted=True,metals={},spentph=7.5)
+                for k,v,n in [('aa',150,1),('bb',120,2),('cc',90,1)]}
+        order,work=stages(groups,dict(ph=7.5,temperature=80),self.l)
+        self.assertIsNone(groups['aa']['outlet'])
+        self.assertIsNone(groups['bb']['inlet'])
+        self.assertEqual(groups['cc']['inlet'],'bb')
+        self.assertEqual(sum(r['draw']-r['waste'] for r in work.values()),sum(g['system'] for g in groups.values()))
+        for r in work.values():
+            self.assertGreaterEqual(min(r['draw'],r['waste']),0)
+        with self.assertRaisesRegex(ValueError,'overlap'):
+            ledger({('aa','CHEM_CLEAN'):(0,3,self.d),('bb','INITIAL_FLUSH'):(2,4,self.d)},work,self.p,self.l)

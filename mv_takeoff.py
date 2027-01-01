@@ -30,23 +30,23 @@ def takeoff(p,d):
         length=d.path.length
         bends=len(d.path.coords)-2
         ratings=walls(p,d.path)
-        q['PULL-IN']=n*(length+14+20)
+        q['PULL-IN']=n*(length+2*p.site.rise+20)
         q['CBL-'+wire.name]=q['PULL-IN']*3
         pair('TERM-IN','TERM-KIT',n*6)
-        pair('SEISMIC','SEISMIC-BR',math.ceil(length/40)+math.ceil(length/80))
+        pair('SEISMIC','SEISMIC-BR',math.ceil(length/p.site.lateral)+math.ceil(length/p.site.longitudinal))
         pair('PBOX','PBOX-36',len(d.nodes))
         if d.kind.startswith('TRAY'):
             pair('TRAY-24','TRAY-24-'+('SB' if d.kind=='TRAY-EN' else 'LD'),length)
             if d.kind=='TRAY-EN':pair('TRAY-COV','TRAY-COV-24',length)
             pair('TRAY-BOND','BOND-2',length)
-            pair('RMC-5','RGS-5',n*14)
+            pair('RMC-5','RGS-5',n*2*p.site.rise)
             pair('ELBOW-5','ELBOW-RGS5',2*n)
             area=(p.conduits['RMC',4][1]/wire.od)**2*.4
             pair('FIRE-SLV','FIRE-SLV-4',ratings.count(2)*math.ceil(3*n/max(1,math.floor(area))))
             pair('FIRE-RMC','FIRESTOP-RMC5',ratings.count(1)*n)
         else:
             codes=('RMC-5','RGS-5') if d.kind=='RMC' else ('EMT-4','EMT-4IN')
-            pair(*codes,n*(length+14))
+            pair(*codes,n*(length+2*p.site.rise))
             pair('ELBOW-5','ELBOW-RGS5',n*(2+bends))
             pair('FIRE-RMC','FIRESTOP-RMC5',n*len(ratings))
         return q

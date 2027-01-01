@@ -4,10 +4,10 @@ import json
 import math
 import os
 import re
-import hashlib
 
 import campus
 import step_writer
+import file_versions
 
 
 def first_object(text):
@@ -81,13 +81,9 @@ def verify_exchange(raw,project):
 
 async def site_plan(agent):
     # Recognize the stated exchange contract and enumerate the supported input types.
-    instruction=agent.session.instruction
-    if not ('agent_view.json' in instruction and 'ifc_contract.md' in instruction
-            and 'submission/model.ifc' in instruction):
-        return
-    session=agent.session
-    data=json.loads(await session.read_file(agent.path('agent_view.json')))
-    contract=(await session.read_file(agent.path('docs/ifc_contract.md'))).decode()
+    names=agent.bindings
+    data=json.loads(await file_versions.read(agent,agent.path(names.input_name('agent_view.json'))))
+    contract=(await file_versions.read(agent,agent.path(names.input_name('docs/ifc_contract.md')))).decode()
     if not ('DCD_Networks' in contract and 'DCD_Layout' in contract and
             data['site'].get('crs')=='local_meters' and len(data['program'])<11):
         return
@@ -104,12 +100,10 @@ async def site_plan(agent):
     budget=min(25000,max(1,int(os.getenv('PLAN_SAMPLES','3000'))))
     raw,log=await asyncio.to_thread(campus.design,data,budget,91,review)
     verify_exchange(raw,data)
-    target=agent.path('submission/model.ifc')
-    await session.write_file(target,raw)
-    delivered=await session.read_file(target)
+    target=agent.path(names.output_name('submission/model.ifc'))
+    from issue import deliver
+    delivered,digest=await deliver(agent,target,raw,replace_slot='submission/model.ifc')
     count,lines=verify_exchange(delivered,data)
-    if delivered!=raw:
-        raise ValueError('delivery changed')
     warnings=log['flags']
     return (f'Delivered {target}. Reopened {count} solids and {lines} paths. '
             f'Sampled {budget} strip layouts, retained {log["candidates"]} geometric candidates. '
@@ -118,51 +112,38 @@ async def site_plan(agent):
             f'Screening flags: {warnings or "none in implemented checks"}. '
             'The internal checks use rectangular bounds and centroid rays. Confirm the full '
             'viewshed and drainage assumptions before design approval. '
-            f'SHA-256 {hashlib.sha256(delivered).hexdigest()}.')
+            f'SHA-256 {digest}.')
 
 
 async def route(agent):
-    task=agent.session.instruction
-    if 'street tree' in task.lower() and 'resubmittal' in task.lower() and 'output/' in task and 'memo' in task.lower():
-        from briefing import street_review
-        return await street_review(agent)
-    if all(key in task for key in ('foundation_geometry.json','foundation_schedule.xlsx','ground_improvement_plan.json')):
-        return await plan_foundations(agent)
-    if all(key in task for key in ('disposition_register.csv','sheet_index.csv','issue_plan.csv','revision_log.csv')):
-        return await plan_revision(agent)
-    if all(key in task for key in ('conveyance_study.xlsx','Segments','Markups','Takeoff')):
-        return await plan_distribution(agent)
-    if all(key in task for key in ('design_basis.xlsx','Photometric','StepLoad','Division 26')):
-        return await plan_masters(agent)
-    if all(key in task for key in ('wire_schedule.csv','duct_assignment','calc_book.xlsx','submission.zip')):
-        return await plan_cables(agent)
-    if all(key in task for key in ('Pset_DCM_', 'A-601', 'output/solution.py', 'CRAH')):
-        return await plan_services(agent)
-    if 'submission.zip' not in task and ('.docx' in task.lower() or re.search(r'\bWord\b',task)):
-        from briefing import office_job
-        return await office_job(agent)
-    if all(key in task for key in ('deck_design.xlsx','roof_deck_plan.dxf','Diaphragm','sidelap_per_span')):
-        return await plan_roof(agent)
-    if all(key in task for key in ('lateral_schedule.xlsx','DeckZones','Piers','diaphragm_plan.dxf')):
-        return await plan_wind(agent)
-    if all(key in task for key in ('seismic_calculations.xlsx','design_record.json','diaphragm_plan.dxf')):
-        return await plan_seismic(agent)
-    if all(key in task for key in ('M-CTWR-SCHD','CWSDESIGN','OffDesign','LifeCycleCost','CT_CALC_')):
-        return await plan_cooling(agent)
-    if all(key in task for key in ('takeoff.csv','locations.csv','bom.csv','register.csv')):
-        return await plan_takeoff(agent)
-    if all(key in task for key in ('flush_plan.csv','chemistry_plan.csv','acceptance_matrix.csv','MOP.md')):
-        return await plan_loops(agent)
-    if all(key in task for key in ('temporary_works.json','construction_sequence.csv','zone_lifts')):
-        return await plan_frame(agent)
-    return await site_plan(agent)
+    from bindings import Names
+    import briefing
+    plan=Names(agent.session.instruction,getattr(agent.session,'workdir','/workspace'))
+    chosen=plan.route()
+    if not chosen:return
+    agent.bindings=plan
+    agent.source_versions=file_versions.Ledger()
+    dispatch=dict(office_job=briefing.office_job,street_review=briefing.street_review,
+                  site=site_plan,plan_services=plan_services,plan_foundations=plan_foundations,
+                  plan_revision=plan_revision,plan_distribution=plan_distribution,
+                  plan_masters=plan_masters,plan_cables=plan_cables,plan_roof=plan_roof,
+                  plan_wind=plan_wind,plan_seismic=plan_seismic,plan_cooling=plan_cooling,
+                  plan_takeoff=plan_takeoff,plan_loops=plan_loops,plan_frame=plan_frame)
+    try:
+        answer=await dispatch[chosen](agent)
+        return await file_versions.close(agent,answer)
+    finally:
+        # A partial specialist run can fall back to the general tools. Those
+        # tools already use literal names and must not apply an alias a second time.
+        agent.bindings=None
+        agent.source_versions=None
 
 
 async def plan_cooling(agent):
     import cooling,cooling_issue,lifecycle
     from recordset import Records
     from issue import deliver
-    parent,target=package_paths(agent.session.instruction)
+    parent,target=package_paths(agent.session.instruction,agent.session.workdir)
     rec=await Records.inventory(agent,parent)
     await rec.fetch(agent,[r'^task\.md$',r'^DC-02'])
     criteria=rec.text('DC-02')
@@ -172,8 +153,9 @@ async def plan_cooling(agent):
     await asyncio.to_thread(lifecycle.terms,rec,p)
     plans={k:await asyncio.to_thread(lifecycle.proposals,p,q) for k,q in p.plants.items()}
     data=await asyncio.to_thread(cooling_issue.issue,p,plans)
+    await asyncio.to_thread(cooling_issue.replay,data,p,plans)
     stored,digest=await deliver(agent,target,data)
-    total=await asyncio.to_thread(cooling_issue.replay,stored,p)
+    total=await asyncio.to_thread(cooling_issue.replay,stored,p,plans)
     evidence=cooling_issue.basis(p,plans)+'\n'+criteria+'\n'+p.ec+'\n'+p.amend+'\n'+p.rfi
     review=first_object(await consult(agent,
         'Evaluate the engineering risk of the closest operating margin. Identify the plant with the '
@@ -184,11 +166,25 @@ async def plan_cooling(agent):
     if k in p.plants and review.get('priority') in ('water','electrical'):
         z=await asyncio.to_thread(lifecycle.proposals,p,p.plants[k],2,.001)
         if z.worst[0]<=1.+1e-8 and z.saved>plans[k].saved:plans[k]=z
+    # Each incumbent already has a verified delivery. Complete the reset grid
+    # at fixed flow for every plant, including those outside the model's focus.
+    import reset_scan
+    for key,plant in p.plants.items():
+        left=agent.session.time_left()
+        if left is not None and left<95:break
+        current=plans[key]
+        try:
+            scan=await asyncio.to_thread(reset_scan.plant,p,plant,current)
+            refined=await asyncio.to_thread(reset_scan.resolve,p,plant,current,scan,.001)
+            if refined.saved>=current.saved-1.e-5:plans[key]=refined
+        except (ValueError,ArithmeticError):
+            await agent.session.log('Finite reset comparison inconclusive. Keep the existing operating point.')
     q=review.get('question','')
     if not isinstance(q,str) or not 16<len(q)<396 or re.search(r'[<>\[\]#\n@]|https?://',q):q=''
     data=await asyncio.to_thread(cooling_issue.issue,p,plans,q)
+    await asyncio.to_thread(cooling_issue.replay,data,p,plans)
     stored,digest=await deliver(agent,target,data)
-    total=await asyncio.to_thread(cooling_issue.replay,stored,p)
+    total=await asyncio.to_thread(cooling_issue.replay,stored,p,plans)
     return (f'Delivered and replayed {target}. {len(plans)} plants and {len(p.hours)} bins per plant. '
             f'Combined simulated life-cycle savings USD {total:,.2f}. Confirm close operating margins '
             'and metering assumptions before issue. SHA-256 '+digest)
@@ -198,12 +194,13 @@ async def plan_seismic(agent):
     import seismic,seismic_issue
     from recordset import Records
     from issue import deliver
-    base,target=package_paths(agent.session.instruction)
+    base,target=package_paths(agent.session.instruction,agent.session.workdir)
     rec=await Records.inventory(agent,base)
     await rec.fetch(agent,seismic.COLLECT)
     p=await asyncio.to_thread(seismic.parse,rec)
     z=await asyncio.to_thread(seismic.optimise,p,60)
     data=await asyncio.to_thread(seismic_issue.issue,rec,p,z)
+    await asyncio.to_thread(seismic_issue.replay,data,p)
     stored,digest=await deliver(agent,target,data)
     await asyncio.to_thread(seismic_issue.replay,stored,p)
     notes=seismic_issue.basis(p,z)+'\n'+p.spec+'\n'+p.erc+'\n'+p.rfi+'\n'+p.rpc
@@ -215,10 +212,14 @@ async def plan_seismic(agent):
     margin={'movement':.07,'connections':.05,'cost':.03}.get(str(guidance.get('focus')),.04)
     budget=max(90,min(int(os.getenv('SEISMIC_SAMPLES','240')),1000))
     better=await asyncio.to_thread(seismic.optimise,p,budget,margin)
-    if better.peak<=1 or better.peak<z.peak:z=better
+    def rank(design):
+        extra=max(0.,max(design.stress)-(1-margin))+max(0.,design.travel.max()/p.travel-(1-margin))
+        return (max(0.,design.peak-1.),extra,design.cost,design.peak)
+    if rank(better)<rank(z):z=better
     q=guidance.get('question','')
     if not isinstance(q,str) or not 20<len(q)<435 or re.search(r'[<>\[\]#\n@]|https?://',q):q=''
     data=await asyncio.to_thread(seismic_issue.issue,rec,p,z,q)
+    await asyncio.to_thread(seismic_issue.replay,data,p)
     stored,digest=await deliver(agent,target,data)
     final=await asyncio.to_thread(seismic_issue.replay,stored,p)
     return (f'Delivered and reanalysed {target} from the exported design. {len(p.cases)} cases, '
@@ -230,13 +231,14 @@ async def plan_wind(agent):
     import wind,wind_issue
     from recordset import Records
     from issue import deliver
-    base,target=package_paths(agent.session.instruction)
+    base,target=package_paths(agent.session.instruction,agent.session.workdir)
     rec=await Records.inventory(agent,base)
     await rec.fetch(agent,wind_issue.COLLECT)
     p=await asyncio.to_thread(wind.read,rec)
     budget=max(30,min(int(os.getenv('MEMBRANE_SAMPLES','320')),1200))
     z=await asyncio.to_thread(wind.search,p,budget)
     data=await asyncio.to_thread(wind_issue.issue,rec,p,z)
+    await asyncio.to_thread(wind_issue.replay,data,p)
     stored,digest=await deliver(agent,target,data)
     await asyncio.to_thread(wind_issue.replay,stored,p)
     notes=wind_issue.basis(p,z)+'\n'+p.spec[1400:11500]+'\n'+p.trans+'\n'+p.scan+'\n'+p.owner
@@ -248,27 +250,31 @@ async def plan_wind(agent):
     q=first_object(audit).get('question')
     if isinstance(q,str) and 20<len(q)<435 and not re.search(r'[<>\[\]#\n@]|https?://',q):
         data=await asyncio.to_thread(wind_issue.issue,rec,p,z,q)
+        await asyncio.to_thread(wind_issue.replay,data,p)
         stored,digest=await deliver(agent,target,data)
     z=await asyncio.to_thread(wind_issue.replay,stored,p)
     scope='Open checks: '+', '.join(k for k,v in z.ratios.items() if v>1) if max(z.ratios.values())>1 else 'Review required.'
     return (f'Delivered and re-analysed {target}. {len(p.piers)} piers, {len(p.cases)} cases, '
             f'{len(p.trace)} distinct designs. Installed USD {z.cost:,.2f}. '
+            f'{z.closure.rows} line records, worst signed closure {z.closure.kip:.3g} kip '
+            f'and {z.closure.torque:.3g} kip-ft. '
             f'Refinement change {100*z.gap:.3f}%. {scope} SHA-256 '+digest)
 
 
-def package_paths(instruction):
-    paths=re.findall(r'(/(?:workspace|filesystem|app/files)/[a-zA-Z0-9_./-]+/output/submission\.zip)',instruction)
-    if not paths or '..' in paths[0] or len(set(paths))!=1:
-        raise ValueError('single explicit target required')
-    return paths[0].rsplit('/output/',1)[0],paths[0]
+def package_paths(instruction,workdir='/'):
+    from briefpaths import target
+    import posixpath
+    path=target(instruction,workdir)
+    if not path:raise ValueError('single unambiguous archive target required')
+    return posixpath.dirname(posixpath.dirname(path)),path
 
 
 async def plan_frame(agent):
     import temporary
     from issue import records,deliver
-    parent,target=package_paths(agent.session.instruction)
+    parent,target=package_paths(agent.session.instruction,agent.session.workdir)
     async def read(relative):
-        return (await agent.session.read_file(parent+'/'+relative)).decode('utf-8-sig')
+        return (await file_versions.read(agent,parent+'/'+relative)).decode('utf-8-sig')
     brief=await read('task.md')
     intro=await read('handover/instruction_to_engineer.md')
     procedure=re.search(r'rules/([A-Za-z0-9_-]+)_temporary_works_procedure\.md',intro)
@@ -306,7 +312,7 @@ async def plan_loops(agent):
     import circuits,commission
     from recordset import Records
     from issue import deliver
-    base,target=package_paths(agent.session.instruction)
+    base,target=package_paths(agent.session.instruction,agent.session.workdir)
     rec=await Records.inventory(agent,base)
     await rec.fetch(agent,circuits.COLLECT)
     computed=await asyncio.to_thread(commission.calculate,rec)
@@ -324,6 +330,7 @@ async def plan_loops(agent):
     question=first_object(reply).get('question','')
     if isinstance(question,str) and 25<len(question)<460 and not re.search('https?://|@|[<>]',question):
         revised,stats=await asyncio.to_thread(commission.issue,rec,computed,question)
+        await asyncio.to_thread(commission.check,revised,computed)
         stored,digest=await deliver(agent,target,revised)
     audit=commission.check(stored,computed)
     return (f'Delivered and reopened {target} with {audit["circuits"]} circuits, '
@@ -338,11 +345,11 @@ async def plan_takeoff(agent):
     import estimate
     from recordset import Records
     from issue import deliver
-    base,target=package_paths(agent.session.instruction)
+    base,target=package_paths(agent.session.instruction,agent.session.workdir)
     rec=await Records.inventory(agent,base)
     await rec.fetch(agent,[r'\.md$',r'^E-.*(?:device_plan|enlarged|_symbol_legend).*png',
                            r'^A-.*_(?:equipment_plan|equipment_schedules|partition).*png'])
-    data=await asyncio.to_thread(estimate.prepare,rec)
+    data=await asyncio.to_thread(estimate.prepare,rec,basis_name=agent.bindings.member_name('basis.md'))
     archive,stats=estimate.issue(rec,data)
     stored,digest=await deliver(agent,target,archive)
     context=estimate.narrative(data,'')+'\n'+rec.text('^OPR')
@@ -353,6 +360,7 @@ async def plan_takeoff(agent):
     question=first_object(answer).get('question','')
     if isinstance(question,str) and 25<len(question)<480 and not re.search('https?://|@|[<>]',question):
         revised,_=estimate.issue(rec,data,question)
+        await asyncio.to_thread(estimate.replay,revised,data)
         stored,digest=await deliver(agent,target,revised)
     audit=estimate.replay(stored,data)
     return (f'Delivered and checked {target}. {audit["drawn"]} drawing instances plus '
@@ -365,7 +373,7 @@ async def plan_roof(agent):
     import deck,roof_issue
     from recordset import Records
     from issue import deliver
-    base,target=package_paths(agent.session.instruction)
+    base,target=package_paths(agent.session.instruction,agent.session.workdir)
     rec=await Records.inventory(agent,base)
     await rec.fetch(agent,deck.COLLECT)
     p=await asyncio.to_thread(lambda:deck.demands(deck.read(rec)))
@@ -383,6 +391,7 @@ async def plan_roof(agent):
     q=first_object(answer).get('question','')
     if isinstance(q,str) and 25<len(q)<530 and not re.search('https?://|@|[<>]',q):
         data=await asyncio.to_thread(roof_issue.issue,rec,p,res,'## Review question\n\n'+q)
+        await asyncio.to_thread(roof_issue.replay,data,p)
         stored,digest=await deliver(agent,target,data)
     report=await asyncio.to_thread(roof_issue.replay,stored,p)
     return (f'Delivered {target}. Reopened {report["zones"]} zones across {report["cells"]} active cells '
@@ -412,26 +421,30 @@ async def plan_services(agent):
     reach=float(re.search(r'within\s+([\d.]+)\s*mm\s+across',task,re.I)[1])
     if not (0<coverage<=100 and reach>0):raise ValueError('invalid coverage or radius')
     # For service plans resolve limits against the actual written instruction, never a guess.
+    output=agent.bindings.output_name('output/solution.py')
+    model_path=agent.bindings.output_name('output/model.ifc')
+    ledger=agent.bindings.output_name('output/reconciliation.json').split('/')[-1]
     def generate():
         import ifcopenshell.validate as validate
         import ifc_issue
         design,stats=isometric.design(p,coverage/100,reach)
-        raw=isometric.script(design)
+        raw=isometric.script(design,model_path,ledger)
         model=ifc_issue.build(design)
         log=validate.json_logger()
         validate.validate(model,log,express_rules=True)
         if log.statements:raise ValueError('EXPRESS validation')
         return raw,stats,len(design['items'])
     raw,stats,count=await asyncio.to_thread(generate)
-    target=agent.path('output/solution.py')
-    delivered,digest=await deliver(agent,target,raw)
+    target=agent.path(output)
+    compile(raw,target,'exec')
+    delivered,digest=await deliver(agent,target,raw,replace_slot='output/solution.py')
     compile(delivered,target,'exec')
     risk=limits.get('risk','')
     risk=risk if isinstance(risk,str) and len(risk)<380 else ''
     return (f'Delivered {target}. The generated IFC definition has {count} elements plus the floor. '
             f'EXPRESS checks passed on the in-memory model. Calculated minimum row coverage '
             f'{100*stats["least_coverage"]:.1f}%. Centerline lengths in mm {stats["lengths"]}. '
-            'The generator also writes reconciliation.json beside the IFC. Recheck the drawing scale, '
+            f'The generator also writes {ledger} beside the IFC. Recheck the drawing scale, '
             'the symbol-derived head coordinates and final distribution connections. '+risk+' SHA-256 '+digest)
 
 
@@ -439,15 +452,18 @@ async def plan_cables(agent):
     import cables,cable_issue,recordguard
     from issue import deliver
     from recordset import Records
-    base,target=package_paths(agent.session.instruction)
+    base,target=package_paths(agent.session.instruction,agent.session.workdir)
     rec=await Records.inventory(agent,base)
     await rec.fetch(agent,[r'^task\.md$'])
     brief=rec.text(r'^task\.md$')
-    if not all(name in brief for name in ('wire_schedule.csv','duct_assignment','calc_book.xlsx')):
+    from bindings import Names
+    brief_names=Names(brief)
+    if 'duct_assignment' not in brief or not all(len(brief_names.names.get(k,()))==1
+                                                for k in ('wire_schedule.csv','calc_book.xlsx')):
         raise ValueError('unsupported schedule interface')
     await rec.fetch(agent,[r'\.(?:pdf|csv|dxf|xlsx)$'])
     p=await asyncio.to_thread(cables.read,rec)
-    sol=await asyncio.to_thread(cables.solve,p)
+    sol=await asyncio.to_thread(cables.solve,p,quote=True)
     planned=await asyncio.to_thread(cable_issue.register,rec,p,sol)
     frozen=recordguard.cable_reference(p,planned)
     raw=await asyncio.to_thread(cable_issue.issue,rec,p,sol)
@@ -478,14 +494,14 @@ async def plan_masters(agent):
     from recordset import Records
     import masters
     from issue import deliver
-    base,target=package_paths(agent.session.instruction)
+    base,target=package_paths(agent.session.instruction,agent.session.workdir)
     rec=await Records.inventory(agent,base)
     await rec.fetch(agent,[r'^task\.md$',r'^SOW',r'^Transmittal'])
     scope=rec.text('^SOW').split('following sections:')[-1].split('. The following')[0]
     masters_keys=re.findall(r'(\d\d \d\d \d\d) [A-Z]',scope)
     if not masters_keys:raise ValueError('master list')
     await rec.fetch(agent,[r'^(?:OPR|DD-|IES-|G-001|S-001|M-601|E-601|A-601|E-501|E-701|UFC_3-520|'
-        r'CDS-|RDS-|FDB-|SCB-|GSB-|GEN-|PCB-|UP-|10CFR431|GLC-|65pct)',r'\.(?:ifc|ies)$',
+        r'CDS-|RDS-|FDB-|SCB-|GSB-|GEN-|PCB-|UP-|UFS_1-300|10CFR431|GLC-|65pct)',r'\.(?:ifc|ies)$',
         *['^'+k+r'\.SEC$' for k in masters_keys]])
     p=await asyncio.to_thread(masters.compute,rec)
     raw=await asyncio.to_thread(masters.output,p)
@@ -521,7 +537,7 @@ async def plan_distribution(agent):
     import mv_issue
     import distribution
     from issue import deliver
-    base,target=package_paths(agent.session.instruction)
+    base,target=package_paths(agent.session.instruction,agent.session.workdir)
     rec=await Records.inventory(agent,base)
     await rec.fetch(agent,[r'^task\.md$',r'^conveyance_study_TEMPLATE',r'^RFP'])
     scope=rec.text(r'^task\.md$')
@@ -539,7 +555,7 @@ async def plan_distribution(agent):
         group=await asyncio.to_thread(distribution.options,p,job,prior)
         groups.append(group)
         raw=await asyncio.to_thread(mv_issue.packet,p,groups)
-        if len(groups)==len(p.jobs):report=await asyncio.to_thread(mv_issue.replay,raw,rec)
+        if len(groups)==len(p.jobs):report=await asyncio.to_thread(mv_issue.replay,raw,rec,p)
         stored,digest=await deliver(agent,target,raw)
     context=scope[:1450]+'\n'+p.rfp[:3200]+'\nEstimate QA\n'+json.dumps(report)+'\n'+json.dumps(p.findings)
     response=await consult(agent,
@@ -549,8 +565,9 @@ async def plan_distribution(agent):
     branch=first_object(response).get('risk')
     test=mv_issue.challenge(p,groups,branch if isinstance(branch,str) else 'labor')
     raw=await asyncio.to_thread(mv_issue.packet,p,groups,test)
+    await asyncio.to_thread(mv_issue.replay,raw,rec,p)
     stored,digest=await deliver(agent,target,raw)
-    report=await asyncio.to_thread(mv_issue.replay,stored,rec)
+    report=await asyncio.to_thread(mv_issue.replay,stored,rec,p)
     return (f'Delivered {target}. Reopened {report["items"]} circuit decisions, {report["methods"]} method estimates, '
             f'{report["lines"]} takeoff lines. Project total USD {report["total"]:,.2f}. '
             f'{report["findings"]} coordination items for review. {test} For simulated planning only. SHA-256 '+digest)
@@ -561,7 +578,7 @@ async def plan_revision(agent):
     from issue import deliver
     import issueplan
     import revision_issue as revision
-    base,target=package_paths(agent.session.instruction)
+    base,target=package_paths(agent.session.instruction,agent.session.workdir)
     rec=await Records.inventory(agent,base)
     await rec.fetch(agent,[r'^task\.md$'])
     brief=rec.text(r'^task\.md$')
@@ -621,7 +638,7 @@ async def plan_foundations(agent):
     from recordset import Records
     import foundation_issue as report
     import subsurface,support
-    base,target=package_paths(agent.session.instruction)
+    base,target=package_paths(agent.session.instruction,agent.session.workdir)
     rec=await Records.inventory(agent,base)
     await rec.fetch(agent,[r'^task\.md$'])
     brief=rec.text(r'^task\.md$')

@@ -26,7 +26,7 @@ BASE = {
     'ft':('.3048','L'), 'in':('.0254','L'), 'cm':('.01','L'),
     'm2':('1','LL'), 'ft2':('.09290304','LL'), 'm3':('1','LLL'),
     'L':('.001','LLL'), 'US_gal':('.003785411784','LLL'),
-    's':('1','T'), 'min':('60','T'), 'h':('3600','T'), 'day':('86400','T'),
+    's':('1','T'), 's2':('1','TT'), 'min':('60','T'), 'h':('3600','T'), 'day':('86400','T'),
     'kg':('1','M'), 'g':('.001','M'), 't':('1000','M'),
     'N':('1','ML/TT'), 'kN':('1000','ML/TT'), 'lbf':('4.4482216152605','ML/TT'),
     'Pa':('1','M/LTT'), 'kPa':('1000','M/LTT'), 'MPa':('1e6','M/LTT'),
@@ -46,8 +46,18 @@ def derived():
         'psi':(force/inch**2,'M/LTT'), 'ksi':(1000*force/inch**2,'M/LTT'),
         'psf':(force/ft**2,'M/LTT'), 'ksf':(1000*force/ft**2,'M/LTT'),
         'in2':(inch**2,'LL'), 'mm2':('1e-6','LL'), 'acre':(43560*ft**2,'LL'),
+        'cm2':('1e-4','LL'), 'cm3':('1e-6','LLL'), 'mm3':('1e-9','LLL'),
+        'cm4':('1e-8','LLLL'), 'in3':(inch**3,'LLL'), 'ft4':(ft**4,'LLLL'),
+        'm4':(1,'LLLL'), 'mm4':('1e-12','LLLL'), 'in4':(inch**4,'LLLL'),
+        'N_m':(1,'MLL/TT'), 'kN_m':(1000,'MLL/TT'), 'kip_ft':(1000*force*ft,'MLL/TT'),
+        'lbf_in':(force*inch,'MLL/TT'), 'N_mm':('.001','MLL/TT'),
         'ft3':(ft**3,'LLL'), 'yd3':((3*ft)**3,'LLL'), 'acre_ft':(43560*ft**3,'LLL'),
         'mV':('.001','MLL/TTTI'), 'kA':('1000','I'),
+        'ohm':('1','MLL/TTTII'), 'mohm':('.001','MLL/TTTII'),
+        'kft':(1000*ft,'L'), 'bar':('100000','M/LTT'), 'mbar':('100','M/LTT'),
+        'J_per_kgK':('1','LL/TTH'), 'kJ_per_kgK':('1000','LL/TTH'),
+        'W_per_mK':('1','ML/TTTH'), 'BTU_IT':('1055.05585262','MLL/TT'),
+        'RT':(Fraction('1055.05585262')*12000/3600,'MLL/TTT'),
         'US_gpm':(Fraction(BASE['US_gal'][0])/60,'LLL/T'),
         'cfm':(ft**3/60,'LLL/T'), 'cfs':(ft**3,'LLL/T'),
         'delta_K':('1','H'), 'delta_degC':('1','H'), 'delta_degF':(Fraction(5,9),'H'),
@@ -129,8 +139,9 @@ def table(spec,files):
         if book is not None:book.close()
 
 
-def totals(spec,files,dimensions):
+def totals(spec,files,dimensions,intervals=False):
     allowed={'file','sheet','member','rows','by','product','sum'}
+    if intervals:allowed.update({'radius','resolution'})
     if set(spec)-allowed:raise ValueError('unexpected selector')
     keys=spec['by']
     product=spec['product']
@@ -140,6 +151,10 @@ def totals(spec,files,dimensions):
     if not isinstance(product,dict) or not 1<=len(product)<=5:raise ValueError('product needs 1 to 5 column units')
     factor,dims=scale(product.values())
     if dims!=dimensions:raise ValueError('incompatible physical dimensions')
+    if intervals:
+        from metrology import Range,widths
+        radii=widths(product,spec)
+        factor=Range.reading(factor)
     values={}
     count=0
     for row in table(spec,files):
@@ -150,19 +165,40 @@ def totals(spec,files,dimensions):
         if key in values and not collect:raise ValueError('duplicate key '+str(key)[:90])
         value=factor
         for c in product:
-            try:value*=number(row[c])
+            try:
+                v=number(row[c])
+                value*=Range.reading(v,radii[c]) if intervals else v
             except ValueError as exc:raise ValueError(f'field {c} in row {count+1}: {exc}') from exc
-        values[key]=values.get(key,0)+value
+        values[key]=values[key]+value if key in values else value
         count+=1
     if not count:raise ValueError('no records')
     return values,count
 
 
 def paths(plan):
+    if plan.get('mode')=='offers':
+        import shortlist
+        return shortlist.split(plan)[2]
+    if plan.get('mode')=='equation':
+        import enclosure
+        enclosure.define(plan)
+        return list(dict.fromkeys(s['file'] for s in plan['inputs']))
     return list(dict.fromkeys(plan[side]['file'] for side in ('left','right')))
 
 
 def reconcile(plan,files):
+    if plan.get('mode')=='window':
+        import rolling
+        return rolling.query(plan,files)
+    if plan.get('mode')=='offers':
+        import shortlist
+        return shortlist.rank(plan,files)
+    if plan.get('mode')=='equation':
+        import enclosure
+        return enclosure.compare(plan,files)
+    if plan.get('mode')=='interval':
+        import metrology
+        return metrology.compare(plan,files)
     if plan.get('mode')=='labels':
         import recordguard
         if set(plan)!={'left','right','mode'}:raise ValueError('label comparison takes only left and right')
@@ -224,17 +260,44 @@ HELP=('Provide one plan as JSON. Example: '+json.dumps(EXAMPLE)+
       'by lists matching key columns in order. An empty list means the grand total. '
       'Set sum to true to group repeated keys. Both sides must cover identical key sets. '
       'Use ==, <= or >=. tolerance is absolute in the given unit. Avoid formulas and cached values. '
+      'For rounded inputs add "mode":"interval". Within left or right specify "resolution":{"flow":0.1} '
+      'for values rounded to nearest tenth (half step on each side), or "radius":{"mass":0.2} for a direct '
+      'absolute bound. Use column units. No bounds are inferred. Output certified means the relation holds '
+      'over the entire box, violated means impossible and unresolved means more precision or joint evidence needed. '
       'Absolute temperatures cannot be multiplied. Use delta_degC etc. only for differences. '
+      'For repeated measurements and polynomial checks use mode "equation". Example '
+      '{"mode":"equation","inputs":[{"file":"panel.csv","by":["tag"],"columns":{"i":["current","A",0.5],'
+      '"r":["R","mohm",0.1],"p":["allowed","W"]}}],"left":"i^2*r","right":"p","unit":"W",'
+      '"sense":"<=","tolerance":0}. Each name maps to a column, unit and optional absolute radius. '
+      'Reuse that name everywhere the same reading occurs. Up to eight symbols across five tables. '
+      'Each key appears once per table. Use + - * ^, integer powers 1 to 4, division by a constant and '
+      'dimensionless coefficients. Scales are converted automatically. This mode also accepts K, degC, '
+      'degF for comparisons and differences. The residual is left minus right. A counterexample is an '
+      'evaluated input. A negative lower bound alone may be conservative. '
       'Allowed units or simple ratios such as USD/ea: '+', '.join(BASE))
 
 
 async def perform(agent,raw):
     import asyncio
     plan=parse(raw)
+    evidence={}
+    headings={}
+    if 'read_again' in plan:
+        import choice_reading
+        plan,evidence=await choice_reading.confirm(agent,plan,headings)
     files={}
     for name in paths(plan):
         if not isinstance(name,str) or not name.strip() or '\0' in name:raise ValueError('invalid path')
         files[name]=await agent.session.read_file(agent.path(name))
     result=await asyncio.to_thread(reconcile,plan,files)
     hashes={name:hashlib.sha256(data).hexdigest() for name,data in files.items()}
+    for path,prior in evidence.items():
+        if hashlib.sha256(await agent.session.read_file(path)).hexdigest()!=prior:
+            raise ValueError('clause source changed during ranking')
+        hashes[path]=prior
+    if result.get('screen')=='offers' and 'confirm' in plan:
+        result['reading']='isolated clause check' if 'read_again' in json.loads(raw) else 'caller-supplied comparison'
+        if headings:
+            result['orientation_by_headings']=headings
+            result['reading']='Separate reading with explicit direction from the quoted clause. Verify heading matches.'
     return result,hashes

@@ -140,6 +140,10 @@ class Geometry(unittest.TestCase):
 
 
 class EndOfTask(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from test_staged import memory_files
+        memory_files(self)
+
     async def test_last_check_coverage(self):
         a=Proofline(Fake())
         a.session.instruction='Please save output/note.md and output/set.zip with the results.'
@@ -149,6 +153,43 @@ class EndOfTask(unittest.IsolatedAsyncioTestCase):
         self.assertIn('set.zip',await a.audit())
         self.assertEqual(await a.audit(),'')
         self.assertEqual(a.reviews,1)
+
+    async def test_version_readback_after_the_final_edit(self):
+        a=Proofline(Fake())
+        key='/app/note.pdf'
+        a.files={key:dict(ok=True,sha='a')}
+        a.snapshot=AsyncMock(return_value=deepcopy(a.files))
+        self.assertEqual(await a.last_check('OK'),'OK')
+        a.session.time_left=lambda:20
+        self.assertIn('No time',await a.last_check('OK'))
+        self.assertEqual(a.snapshot.await_count,1)
+        a.session.time_left=lambda:110
+        a.snapshot=AsyncMock(return_value={key:dict(ok=True,sha='b')})
+        msg=await a.last_check('OK')
+        self.assertIn('earlier test no longer confirms',msg)
+        self.assertIn(key,msg)
+        self.assertEqual(a.files,{})
+        a.files={key:dict(ok=True,sha='a')}
+        a.snapshot=AsyncMock(side_effect=RuntimeError())
+        self.assertIn('unavailable',await a.last_check(None))
+
+    async def test_observation_does_not_repeat_or_suppress_work(self):
+        a=Proofline(Fake())
+        a.perform_tool=AsyncMock(return_value='exactly the same')
+        a.expected=['/app/report']
+        a.delivery_progress=AsyncMock(return_value=' current')
+        for i in range(3):
+            text=await a.run_tool('read_file',{'path':'x'})
+            self.assertEqual('same evidence' in text,i==2)
+        self.assertEqual(a.perform_tool.await_count,3)
+        self.assertEqual(a.delivery_progress.await_count,1)
+        a.started_with=1200
+        a.session.time_left=lambda:50
+        msg=await a.run_tool('verify_delivery',{})
+        self.assertIn('Controller checkpoint',msg)
+        self.assertEqual(a.phase,3)
+        self.assertEqual(a.delivery_progress.await_count,1)
+        self.assertEqual(a.perform_tool.await_count,4)
 
     async def test_optimizer_writes_small_result(self):
         a=Proofline(Fake())
@@ -161,6 +202,40 @@ class EndOfTask(unittest.IsolatedAsyncioTestCase):
         status=await workbench.run(a,'optimize','x.json','y.json')
         self.assertIn('Reopened',status)
         self.assertEqual(json.loads(files['/app/y.json'])['values'],{'x':2})
+
+    async def test_equipment_settings_round_trip(self):
+        import sampling_grid as clock,office
+        timing=clock.choose(1,1,.1,2,10)
+        args=dict(application='mockSolver',startFrom='startTime',startTime='0',stopAt='endTime',
+                  endTime='2.10',deltaT='0.002',adjustTimeStep='yes',maxCo='0.8',maxDeltaT='0.1',
+                  writeControl='adjustableRunTime',writeInterval='0.1000')
+        block=clock.block(args,timing)
+        m=office.Memo('Verification of controls')
+        m.add('Recorded controls',block)
+        data=office.render(m)
+        rows=recordset.word(data).splitlines()
+        picked='\n'.join(row for row in rows if row.endswith(';'))
+        self.assertEqual(clock.read_block(picked),args)
+
+    async def test_source_and_decision(self):
+        from test_networks import fixture
+        x=fixture()
+        a=Proofline(Fake())
+        async def read(k):return json.dumps(x).encode()
+        a.session.read_file=read
+        result=json.loads(await workbench.run(a,'network','board.json'))
+        self.assertEqual(result['assessment']['status'],'violation')
+        self.assertIn('violation',await workbench.network_review(a))
+        x['links'][0]['limit']=5
+        self.assertIn('source changed',await workbench.network_review(a))
+        again=json.loads(await workbench.run(a,'network','board.json'))
+        self.assertEqual(again['assessment']['status'],'within')
+        self.assertNotEqual(again['source_sha256'],result['source_sha256'])
+        self.assertEqual('',await workbench.network_review(a))
+        del x['links'][0]['limit']
+        del x['nodes']['A']['min']
+        await workbench.run(a,'network','board.json')
+        self.assertIn('no_limits',await workbench.network_review(a))
 
 
 if __name__=='__main__':unittest.main()

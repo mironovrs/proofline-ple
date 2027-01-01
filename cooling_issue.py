@@ -5,7 +5,7 @@ import io
 import re
 import numpy as np
 from types import SimpleNamespace as NS
-from shapely import Polygon
+from shapely import box
 from exports import canvas,caption,drawing,outline
 from issue import bundle,reopen
 from recordset import plain,lookup,sheets,dxf
@@ -32,10 +32,19 @@ def tower_plan(p,q,a):
     g=q.zone
     x,y,X,Y=g.bounds
     def mark(layer,s,t,u,sz=1.1,centre=False):caption(m,layer,s,t,u,sz,centre)
-    outline(m,'M-ZONE',*g.bounds)
+    def boundary(layer,shape):
+        if shape.is_empty or shape.area<=0:return
+        if hasattr(shape,'geoms'):
+            for part in shape.geoms:boundary(layer,part)
+            return
+        for loop in [shape.exterior,*shape.interiors]:
+            m.add_lwpolyline(list(loop.coords)[:-1],close=True,dxfattribs={'layer':layer})
+    boundary('M-ZONE',g)
     for frame,limit in q.frames:
-        left,bot,right,top=g.intersection(frame).bounds
-        outline(m,'M-FRAME',left,bot,right,top)
+        patch=g.intersection(frame)
+        if patch.area<=0:continue
+        left,bot,right,top=patch.bounds
+        boundary('M-FRAME',patch)
         mark('M-FRAME',f'{limit:g} PSF',.5*(left+right),top-2,1.1,True)
     for pt in p.intake:
         if pt.distance(g)>2*p.space:continue
@@ -157,13 +166,14 @@ def register(p,plans):
         ('UFC 3-410-01',[('2-4.2.4','Tower wet bulb adder F',p.adder)]),
         ('PBS-P100',[('5.1.3','Evaporation percentile under failure',p.exception),
              ('5.3.2.3','Basin underside clearance ft',p.under),('5.3.2.3','Cooling tower controls','VFD, equalization and isolation'),
+             ('5.3.3.2','Outdoor air intake locations','Check nearest edge against Table 5.2'),
              ('Table 5.2','Air intake minimum ft',p.space),('5.3.3.11','Water contact','Exclude galvanized steel')]),
         ('RFI-031',[('Response 1','Distinct sizing and failure bases','Both adjusted'),
              ('Response 2','Setpoint policy','Wet bulb reset'),('Response 3','Adopted editions','UFM 2026 and M-401 Rev C')]),
         ('RFI-034',[('Response 1','Coincident exhaust motors','Deduct from affected MCC'),
                     ('Response 2','Other panels','Retain field schedule')]),
         ('23 65 00',[('1.2','Certification','CTI STD-201'),('2.1','Acceptable range','CTX Series C'),
-            ('2.2','Contact surfaces','Stainless steel'),('2.3','Maximum drift percent',p.driftmax),
+            ('2.2','Contact surfaces','Comply with agency restriction on galvanized steel'),('2.3','Maximum drift percent',p.driftmax),
             ('2.4','Blowdown','Automatic conductivity controller and chemical feed'),
             ('2.5','Fan motor','TEFC, VFD and energy conservation'),('2.6','Sound power dBA',p.sound),
             ('2.7','Equalizers and valves','Required'),('3.1','Supports','Within issued zone')]),
@@ -173,7 +183,8 @@ def register(p,plans):
         ('VD-02',[('FanData','Fan performance','Cube with air flow'),('MotorData','Efficiency','Premium TEFC'),
                   ('Drives','Input power','Include motor and VFD losses')]),
         ('VD-03',[('1','Procured performance objects','M-601'),('2','Entering temperatures','Warranty window'),
-                  ('3','Tube velocity','Per chiller, equal flow')]),
+                  ('3','Tube velocity','Per chiller, equal flow'),
+                  ('4','Part load and power','Named chiller curves')]),
         ('VD-04',[('1','Drift','Design cell flow times air fraction'),('2','Fill','F-VF')]),
         ('VD-05',[('BudgetPricing','Cell price','Base construction'),('Options','Material and accessory adders','Installed per cell'),
                   ('Installation','Lift, connections, plant controls',str(p.fix)),
@@ -211,12 +222,26 @@ def register(p,plans):
         for clause,req,v in lines:add(doc,clause,req,v)
     for k,a in plans.items():
         q=p.plants[k]
-        for doc,section,field,val in [('M-601','ChillerSchedule','Fleet',q.unit),('M-603',k,'Design tons',q.duty),
+        for doc,section,field,val in [('M-601','ChillerSchedule','Fleet',q.unit),
+             ('M-601','ChillerSchedule','Machines and leaving water F',f'{q.count} at {q.lwt:g}'),
+             ('EnergyPlus_datasets_Chillers.idf','Chiller:Electric:EIR','Capacity and EIR curves',q.unit),
+             ('VD-03','4','Minimum and maximum load ratio',f'{q.minimum:g} to {q.maximum:g}'),
+             ('M-603',k,'Design tons',q.duty),
              ('E-601',q.mcc,'Adjusted spare kW',q.spare),('RFI-034','Response 1' if q.retained else 'Response 2','Deduction kW',q.retained),
              ('PW-LTR-019' if q.name in p.amend.split('1. Amended allocation')[-1].split('2. Unchanged')[0] else 'PW-LTR-014',
               '1','Annual allocation kgal',q.allocation),('PW-LTR-014','2','Daily gallons',q.peak_water),
              ('PW-LTR-014','3','Daily sewer gallons',q.peak_waste),('VD-01','2','Selected cell',a.cell.name),
-             ('VD-01','7','Clearance ft',a.cell.gap),('VD-03','2','Water temperature F',f'{q.min_t} to {q.max_t}'),
+             ('VD-01','7','Clearance ft',a.cell.gap),
+             ('VD-01','2','Full-speed sound dBA',a.cell.sound),
+             ('VD-01','2','Support demand psf',f'{a.cell.weight/(a.cell.w*a.cell.h):.6f}'),
+             ('VD-01','3','Flow range per cell gpm',f'{a.cell.qmin:g} to {a.cell.qmax:g}'),
+             ('VD-01','5','Water contact material',a.mat),
+             ('VD-02','FanData','Shaft and nameplate hp',f'{a.cell.bhp:g} of {a.cell.hp:g}'),
+             ('VD-02','FanData','Minimum speed and free convection ratios',f'{a.cell.low:g}, {a.cell.free:g}'),
+             ('VD-02','Drives','Full-speed electrical input kW',f'{a.cell.kw:.6f}'),
+             ('M-401','Rev C','Zone area sq ft',f'{q.zone.area:g}'),
+             ('S-401','Rev C','Least supporting frame rating psf',f'{min(v for g,v in a.loc):g}'),
+             ('VD-03','2','Water temperature F',f'{q.min_t} to {q.max_t}'),
              ('VD-03','3','Per pump gpm',f'{q.qmin} to {q.qmax}'),
              ('10 CFR 431','431.25(h) Table 5','Full-load motor efficiency floor',p.emp[a.cell.hp]),
              ('VD-02','MotorData','Premium offering',a.cell.eff),('VD-04','1','Drift percent',p.elim[a.cls]),
@@ -224,6 +249,23 @@ def register(p,plans):
             add(doc,section,field,val,k)
     return out
 
+
+
+def grid_note(name,result):
+    a,b,c=result.delta
+    return (f'{name} passes {result.passed}/27 operating points. '
+            f'The largest ratio is {result.ratio:.5f} for {result.limiting} '
+            f'at flow {a:+.1%}, offset {b:+.1f} °F and concentration {c:+.2f}. '
+            f'Minimum reserves across the grid are {result.water:,.2f} kgal, '
+            f'{result.power:.3f} kW and {result.psi:.5f} PSI index units. '
+            'These minima can occur at different points.')
+
+
+AUTHORITY=(
+    'CONFLICT 1: ADOPTED UFC 3-410-01 2-4.2.4 | SET ASIDE PBS-P100 5.3.1',
+    'CONFLICT 2: ADOPTED UFM 3-230-13 2026 | SET ASIDE UFC 3-230-13 2023',
+    'CONFLICT 3: ADOPTED M-401 Rev C | SET ASIDE M-401 Rev B',
+)
 
 
 def basis(p,plans,question=''):
@@ -236,9 +278,7 @@ def basis(p,plans,question=''):
                  'LOSS-FACTOR is the metered design basis, UFM 3-230-13 §5-2.1.3, 1% per 10 °F drop. ')
     out=['# Cooling tower selection | 95% design review',
          '', '## Authority and version control','',
-         'CONFLICT 1: ADOPTED UFC 3-410-01 2-4.2.4 | SET ASIDE PBS-P100 5.3.1',
-         'CONFLICT 2: ADOPTED UFM 3-230-13 2026 | SET ASIDE UFC 3-230-13 2023',
-         'CONFLICT 3: ADOPTED M-401 Rev C | SET ASIDE M-401 Rev B',
+         *AUTHORITY,
          '', 'DC-02 §2 and RFI-031 allocate tower sizing to the HVAC criteria. P100 §5.1.3 still controls '
          'the single-cell outage. Use current intake positions. Reject the cancelled weather summary, the '
          'out-of-area station, legacy economic tables, field-only water samples, pre-amendment annual limit '
@@ -286,16 +326,58 @@ def basis(p,plans,question=''):
               f'Priced makeup {a.billed[0,3]:,.2f} kgal. Verify seasonal consumption against the annual permit. '
               f'{q.mcc} after retained load correction ({q.retained:.3f} kW) leaves {q.spare:.3f} kW. '
               f'Peak combined demand {a.demand[0]:.3f} kW. Confirm controls and full-load panel demand before release.',
-              '',f'{a.ok:,} / {a.tries:,} evaluated settings met the implemented limits. '
+              '',f'{a.ok:,} / {a.tries:,} direct trials met the implemented limits. '
               f'Selected present cost USD {a.cost.lcc[0]:,.2f}. Net savings USD {a.saved:,.2f}. '+
-              ('The compliant design carries a premium against the unconstrained reference.' if a.saved<0 else
-               'The premium against base equipment is recovered in operating value.'),
+              ('The selected option costs more than the unconstrained reference.' if a.saved<0 else
+               'The present cost is at or below that of the reference.'),
               '', '|Constraint|Relative margin|','|---|---:|']+[f'|{n}|{v:.6f}|' for n,v in a.margin.items()]+['']
-        if a.worst[0]>1+1e-8:out.append('**Hold.** Review '+', '.join(z for z,v in a.exceed.items() if v[0]>1+1.e-8))
+        if getattr(a,'schedule_grid',(0,))[0]:
+            pairs,profiles,valid,skipped=a.schedule_grid
+            extra=(f' The earlier search gave a present cost of USD {a.grid_cost:,.2f}.'
+                   if a.grid_feasible else ' The earlier search found no compliant setting.')
+            out+=[f'The reset search evaluated {pairs:,} combinations using {profiles:,} single-axis '
+                  f'operating profiles. Of these pairs, {valid:,} passed the numerical screens. '
+                  f'{skipped} grids were unavailable.'+extra+' Counts include repeat trials.','']
+        if hasattr(a,'layout'):
+            v=a.layout
+            out+=[f"Minimum spare horizontal clearance increased from {max(0.,v['initial']):.3f} "
+                  f"to {max(0.,v['margin']):.3f} ft." if v['margin']>v['initial']+.001 else
+                  f"Minimum spare horizontal clearance is {max(0.,v['margin']):.3f} ft.",
+                  f"Check CT-{v['index']} at the limiting {v['limit']}. "
+                  "Measure air separation to intake centres. Maintain the selected supporting frames.",'']
+        if a.worst[0]>1+1e-8:out.append('**Hold.** Review '+k+' for '+', '.join(z for z,v in a.exceed.items() if v[0]>1+1.e-8))
+        if hasattr(a,'exhaustive'):
+            import reset_scan
+            out+=[reset_scan.describe(k,a),'']
         out+=['|Control sensitivity|Annual water left (kgal)|Panel reserve (kW)|PSI above floor|Exceeded|',
               '|---|---:|---:|---:|---|']
         out+=[f'|{n}|{v:.2f}|{w:.3f}|{x:.5f}|{r}|' for n,v,w,x,r in l.sensitivity(p,q,a)]
         out+=['','Only the scheduled row is proposed. Other rows perturb one input without redesign.','']
+        if hasattr(a,'control'):
+            out+=[grid_note(k,a.control),'']
+            if a.control.joint_only and a.worst[0]<=1.+1.e-8:
+                out+=[f'{a.control.joint_only} combinations fail even though each of their component '
+                      'perturbations passes on its own.','']
+            if a.control.passed<27:
+                out+=['Check sensor accuracy and controller settings before release. '
+                      f'Screened {a.tested} alternate settings with the same equipment.','']
+            if a.backup is not None:
+                alt=a.backup
+                out+=[f'Reserve option for owner review only. Use {alt.Q[0]:,.2f} gpm, '
+                      f'{alt.F[0]:.2f} °F floor, {alt.O[0]:.2f} °F offset and {alt.cycles[0]:.3f} cycles. '
+                      f'The present cost would rise by USD {alt.cost.lcc[0]-a.cost.lcc[0]:,.2f}. '
+                      'This change is excluded from the scheduled savings. '
+                      +grid_note('This option',alt.control),'']
+    if any(hasattr(a,'control') for a in plans.values()):
+        out+=['The joint sensitivity check crosses the scheduled value and both perturbations of each '
+              'input in the table. These discrete scenarios cannot establish a continuous tolerance. '
+              'The reserve search bounds concentration using silica and PSI at each tested flow and checks '
+              'water at the lowest concentration. Each reported alternative was then recomputed at all 27 points.','']
+    if any(getattr(a,'schedule_grid',(0,))[0] for a in plans.values()):
+        out+=['At fixed equipment, flow and chemistry, sort weather bins by wet bulb. The floor sets the '
+              'target up to the floor minus the offset. The offset sets it above that point. Sum the first '
+              'and last groups for annual quantities and take the larger peak. This assumes independent bins. '
+              'Recompute promising pairs with the full plant model before selection.','']
     out+=['The search enumerates cell counts and catalogue options with discrete placement, then refines a '
           'flow and reset grid. Assembly cost and life select the casing. Margin reserves guard close water '
           'and electrical decisions. This is a finite search. Rerun the balance if the vendor or source analysis changes.']
@@ -311,37 +393,69 @@ def issue(p,plans,question=''):
     return bundle(data)
 
 
-def replay(data,p):
+def replay(data,p,plans=None):
     """Treat the DXF as a new decision. Recompute the cash flow and re-integrate the delivered bins."""
     pkg=reopen(data)
     if len(pkg)!=2+2*len(p.plants):raise ValueError('release count')
     total=0.
+    delivered={}
+    summary=pkg['design_basis.md'].decode('utf-8')
     for k,q in p.plants.items():
-        m=dxf(pkg['CT_SCHEDULE_'+k+'.dxf']).modelspace()
+        from clearance import inspect
+        from drawing_guard import rectangle,text_anchors
+        drawing_doc=dxf(pkg['CT_SCHEDULE_'+k+'.dxf'])
+        m=drawing_doc.modelspace()
         tags={}
-        for text in m.query('TEXT[layer=="M-CTWR-SCHD"]'):
-            tag,field,value=text.dxf.text.split()
+        for x,y,text in text_anchors(drawing_doc,{'M-CTWR-SCHD'}):
+            tag,field,value=text.split()
             if field in tags.setdefault(tag,{}):raise ValueError('duplicate tag')
             tags[tag][field]=value
         a=tags['PLANT']
         n=int(a['CELLS'])
         first=tags['CT-1']
         cell=p.cells[first['MODEL']]
-        shapes=[Polygon(poly.get_points('xy')) for poly in m.query('LWPOLYLINE[layer=="M-CTWR-PLAN"]') if poly.closed]
-        if len(tags)!=n+1 or len(shapes)!=n or n%q.count:raise ValueError('matching')
-        for i,g in enumerate(shapes):
-            if tags['CT-'+str(i+1)]!=first:raise ValueError('cell equality')
-            if not math.isclose(g.area,cell.w*cell.h) or not q.zone.covers(g):raise ValueError('support size')
-            if q.zone.boundary.distance(g)<cell.gap-1.e-6:raise ValueError('face clearance')
-            if any(g.distance(h)<cell.gap-1e-6 for h in shapes[:i]):raise ValueError('access')
-            if any(g.distance(t)<p.space-1e-6 for t in p.intake):raise ValueError('intake separation')
-            if not any(frame.covers(g) and cap>=cell.weight/g.area for frame,cap in q.frames):
-                raise ValueError('frame')
+        shapes=[]
+        for poly in m.query('LWPOLYLINE[layer=="M-CTWR-PLAN"]'):
+            if not poly.closed or poly.dxf.elevation or tuple(poly.dxf.extrusion)!=(0.,0.,1.):
+                raise ValueError('open or displaced footprint')
+            shapes.append(box(*rectangle(poly.get_points('xyb'))))
+        if n<2 or len(tags)!=n+1 or len(shapes)!=n or n%q.count:raise ValueError('matching')
+        layout,_=inspect(p,q,cell,shapes)
+        labels={}
+        for mark in m.query('TEXT[layer=="M-ANNO"]'):
+            name=mark.dxf.text
+            if not name.startswith('CT-'):continue
+            if (name in labels or mark.dxf.halign!=1 or mark.dxf.valign!=2 or mark.dxf.rotation
+                    or mark.dxf.text_generation_flag or mark.dxf.height<=0 or mark.dxf.width<=0):
+                raise ValueError('ambiguous tower tag')
+            labels[name]=mark.ocs().to_wcs(mark.dxf.align_point)
+        keys={'CT-'+str(i+1) for i in range(n)}
+        if set(labels)!=keys or set(tags)!=keys|{'PLANT'}:raise ValueError('tower tags')
+        taken=set()
+        for name,(x,y,e) in labels.items():
+            hits=[i for i,g in enumerate(shapes) if math.dist((g.centroid.x,g.centroid.y,0.),(x,y,e))<=1.e-6]
+            if len(hits)!=1 or hits[0] in taken:raise ValueError('tower label misplaced')
+            taken.add(hits[0])
+            if tags[name]!=first:raise ValueError('cell equality')
         z=l.evaluate(p,q,cell,n,float(a['GPMTOTAL']),float(a['CWSMIN']),float(a['CWSOFFSET']),
                      float(a['COC']),first['ELIMINATOR'],first['MATERIAL'],a['EVAPMETHOD'])
         z.baseline=l.basic(p,q)
         z.saved=z.baseline.cost.lcc[0]-z.cost.lcc[0]
-        z.cws=float(a['CWSDESIGN'])
+        z.cws=math.ceil(2*(float(z.dp.cws[0])+.15))/2
+        z.loc=layout
+        z.margin=l.margins(p,q,z)
+        delivered[k]=z
+        if plans and hasattr(plans[k],'exhaustive'):
+            import reset_scan
+            z.exhaustive=plans[k].exhaustive
+            z.meter_reserve=plans[k].meter_reserve
+            if reset_scan.describe(k,z) not in summary:raise ValueError('unconfirmed reset grid comparison')
+        if z.worst[0]>1+1.e-8 and '**Hold.** Review '+k+' for ' not in summary:
+            raise ValueError('missing review for unresolved design limit')
+        if not math.isclose(n*float(first['GPM']),float(a['GPMTOTAL']),rel_tol=1.e-8):
+            raise ValueError('cell flow mismatch')
+        if 'The joint sensitivity check' in summary:
+            if grid_note(k,l.audit(p,q,z)) not in summary:raise ValueError('control sensitivity replay')
         for original,r in [(first,cell_tag(p,z)),(a,plant_tag(p,z))]:
             if set(original)!=set(r):raise ValueError('schedule fields')
             for name,v in r.items():
@@ -364,4 +478,7 @@ def replay(data,p):
                     if row[1]!=value and (isinstance(value,str) or not np.isclose(row[1],value)):
                         raise ValueError('design report')
         total+=z.saved
+    from issue_review import decisions,same_register
+    decisions(summary,AUTHORITY,{k:a.margin for k,a in delivered.items()})
+    same_register(pkg['constraint_register.csv'],register(p,delivered))
     return total

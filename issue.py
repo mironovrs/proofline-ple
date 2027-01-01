@@ -57,13 +57,33 @@ def reopen(data):
         return found
 
 
-async def deliver(agent,name,data):
-    import posixpath,shlex
+async def deliver(agent,name,data,*,replace_slot=None):
+    import staged
     path=agent.path(name)
-    directory=posixpath.dirname(path)
-    await agent.session.exec('mkdir -p -- '+shlex.quote(directory),30)
-    await agent.session.write_file(path,data)
+    plan=getattr(agent,'bindings',None)
+    if replace_slot is not None:
+        # A supplied starter can occupy the generator or IFC slot. Only
+        # replace that particular named output and only if it still has
+        # the bytes observed at task entry. An arbitrary adjacent file
+        # was never part of this agreement.
+        if (replace_slot not in ('output/solution.py','submission/model.ifc')
+                or not plan or path!=agent.path(plan.output_name(replace_slot))
+                or path not in plan.paths):
+            raise ValueError('unconfirmed starter path')
+    index=None
+    if plan and plan.outer==path:
+        import bindings
+        data,index=bindings.adapt_zip(data,plan)
+    if not hasattr(agent,'issued_hashes'):agent.issued_hashes={}
+    previous=agent.issued_hashes.get(path,'absent')
+    if previous=='absent' and plan and (plan.outer==path or replace_slot is not None):
+        previous=getattr(agent,'opening',{}).get(path,{}).get('sha','absent')
+    await staged.put(agent.session,path,data,previous)
     result=await agent.session.read_file(path)
     if result!=data:
         raise ValueError('byte mismatch after write')
-    return result,hashlib.sha256(result).hexdigest()
+    digest=hashlib.sha256(result).hexdigest()
+    agent.issued_hashes[path]=digest
+    if index is not None:
+        result=bindings.checked_view(result,index)
+    return result,digest

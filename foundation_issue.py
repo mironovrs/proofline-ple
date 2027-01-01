@@ -8,6 +8,7 @@ import openpyxl
 from issue import bundle,reopen
 from recordset import bounded_package
 from exports import schedule
+import bearing_review as br
 
 
 def parameters(p):
@@ -97,13 +98,16 @@ def register(p):
     add('log','RFI-017','Use individual units without overlapping influence reductions for this phase.')
     add('log','RFI-019','Sum elastic layer compression under a rectangular 2V:1H stress spread.',p.dz,'ft',
         answer=f'Midpoints to max(4B, {p.integration:g} ft). Replace the improved upper zone by its measured spring.')
-    add('log','RFI-021','Report one defensible pressure after three analyses.',3,'methods',answer='Adopt the least net allowable.')
+    adopted=('Adopt the lower of Meyerhof and Brinch Hansen for drained vertical load. Record Terzaghi as a comparison.'
+             if br.use_depth_terms(p) else 'Adopt the least net allowable from the three methods.')
+    add('log','RFI-021','Report one defensible pressure after three analyses.',3,'methods',answer=adopted)
     add('geo','Appendix B','Use applicable analysis guidance for evaluated shallow foundations.')
     add('bearing','4-2','Check the ultimate capacity formulation for a shallow base.')
     add('fm','Equation 5-3','Use service structural reaction divided by footprint.','P/(BL)','ksf')
     add('fm','Equation 5-14','Convert each ultimate pressure to a net allowable.','qult/FS − surcharge','ksf')
     add('fm','Equation 5-15','Apply the effective stress general bearing-capacity equation.')
     add('fm','Table 5-2','Use friction-dependent capacity factors from matching methods.')
+    add('fm','Table 5-3','Distinguish method applicability by drainage, geometry and load.',answer=adopted)
     add('fm','Table 5-5','Apply Terzaghi shape adjustments.')
     add('fm','Table 5-6','Use Meyerhof factors with their own shape and depth terms.')
     add('fm','Table 5-8','Use the drained Brinch Hansen factors.')
@@ -182,7 +186,9 @@ def matrix(p):
         'backfill, reinforced concrete and, where used, pier work and platform. Pad totals include dewatering '
         'and required testing. Rig deployment is priced once in the campus decision. '
         'Widths, lengths, depths, effective shear depths and movement are in inches. '
-        'Allowables are Terzaghi / Meyerhof / Brinch Hansen, then the adopted minimum, in ksf.']
+        'Allowables are Terzaghi / Meyerhof / Brinch Hansen, then the design value, in ksf. '+
+        ('Use the lower of the last two under the drained vertical combination.'
+         if br.use_depth_terms(p) else 'Use the lowest of the three.')]
     for chosen,pair in zip(p.winner.chosen,p.alts):
         pad=chosen.pad
         lines.append(f'## {pad.tag} | {pad.title}')
@@ -222,6 +228,14 @@ def matrix(p):
 
 
 def narrative(p,basis,challenge):
+    floor=br.price_check(p)
+    if br.use_depth_terms(p):
+        explanation=('The report gives consolidated-drained direct shear parameters. The D + L reactions are '
+            'vertical and the base is level. Table 5-3 places Terzaghi in the shallow undrained case. '
+            'Show it for comparison. Adopt the lower of Meyerhof and Brinch Hansen, both applicable to the '
+            'drained case with depth correction, including embedment greater than one footing width.')
+    else:
+        explanation='Retain the lowest of the three methods because the narrower selection is unconfirmed.'
     f=basis['frost']
     marker=chr(96)*3
     lines=[marker+'json\n'+json.dumps(basis,indent=2,allow_nan=False)+'\n'+marker,
@@ -246,10 +260,11 @@ def narrative(p,basis,challenge):
         'UFC 3-220-20 Eq. 5-3. Equal replacement weight is a net-pressure approximation. For the drained '
         'vertical combination use c′Nc sc dc + σ′v Nq sq dq + 0.5 γ′B Nγ sγ dγ. Integrate overburden to the sole and '
         'apply the measured water correction, transitioning from total to submerged weight over a width below the sole. '
-        'Use level surfaces, no applied inclination and the bearing stratum for the weight term. For Terzaghi '
+        'Average the logged effective weight from D to D+B and cap it at the water-corrected value for '
+        'an extension of the bearing stratum. Use level surfaces and no load inclination. For Terzaghi '
         'interpolate the continuous and square shapes. Pair Meyerhof and Brinch Hansen factors with their own shape and '
-        'depth corrections. Take the least of the three results after dividing by the occupancy factor and deducting '
-        'effective surcharge (Eq. 5-14, RFI-021). Take no composite bearing credit in the improved option. '
+        'depth corrections. Convert each result by dividing by the occupancy factor and deducting '
+        'effective surcharge (Eq. 5-14, RFI-021). '+explanation+' Take no composite bearing credit in the improved option. '
         'For final design confirm general shear applicability, actual backfill weight, load staging and construction water control.',
         f'No building-specific stricter movement limit was issued. Under 2-4.7.1 use {p.total:g} in total and '
         f'1/{p.move:g} relative movement between adjacent stations. Do not substitute tolerable bridge deformation from '
@@ -300,7 +315,12 @@ def narrative(p,basis,challenge):
         'No optimality claim extends to other aspect ratios, combined plans or arbitrary packing.',
         f'For each number of improved pads, take the largest local savings first. Any inversion could be swapped '
         f'without changing the number of rigs. Pay USD {p.rig:,.2f} per rig with {p.slots} pads maximum each. '
-        'This enumerates the fixed deployment jumps instead of charging an average fee per pad.',
+        'This enumerates the fixed deployment jumps. Separately, keep the least cost for every treated count '
+        'while adding one pad at a time. Both calculations agree at each count.',
+        f'Relaxing only the adjacent movement checks gives USD {floor:,.2f} on this grid. '
+        f'Restoring them adds USD {p.winner.cost-floor:,.2f}. Both cases retain a shared elevation, individual '
+        'settlement limits, one or more treated foundations on each improved pad, testing and whole rigs. '
+        'This bound applies to the enumerated design family only.',
         '| Improved pads | Rigs | Mobilisation USD | Campus USD |\n|--:|--:|--:|--:|\n'+'\n'.join(
             f'| {len(z.pads)} | {z.rigs} | {z.fee:,.2f} | {z.cost:,.2f} |' for z in p.frontier),
         f'Lowest screened cost USD {p.winner.cost:,.2f}. Improve {", ".join(p.winner.pads) or "no pads"}. '
@@ -399,6 +419,7 @@ def replay(raw,p):
             footage+=count*pier_end
             q=a.service/area
             if abs(entry['q_net_ksf']-q)>1e-5 or q>entry['q_allow_net_ksf']+1e-6:raise ValueError('service bearing')
+            br.verify(p,pad,a,entry,depth)
             if a.wall and (entry['sliding_fs']<p.slide or entry['uplift_fs']<1.5 or entry['eccentricity_in']*6>width):
                 raise ValueError('wall stability')
             move=0.

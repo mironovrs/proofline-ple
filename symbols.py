@@ -151,11 +151,17 @@ def candidates(pic,templates,peaks=None):
         mask=cores[name]
         if mask.shape!=field.shape:continue
         inked=(field<100).astype(np.uint8)
-        cover=float((mask*cv2.dilate(inked,np.ones((3,3),np.uint8))).sum()/mask.sum())
         pieces=len(components(inked))
         if pieces>=6 and name not in dots:
-            other=next((k for v,k,c,r in peaks if k in dots and abs(x-c)<3 and abs(y-r)<3),None)
-            if other:name=other
+            other=next(((v,k,c,r) for v,k,c,r in peaks if k in dots and abs(x-c)<3 and abs(y-r)<3),None)
+            if other:
+                score,name,x,y=other
+                mask=cores[name]
+                field=pic[y-pad:y+pad+1,x-pad:x+pad+1]
+                if field.shape!=mask.shape:continue
+                inked=(field<100).astype(np.uint8)
+                pieces=len(components(inked))
+        cover=float((mask*cv2.dilate(inked,np.ones((3,3),np.uint8))).sum()/mask.sum())
         extra=float(inked.sum()/mask.sum())
         # Penalize saturated engraving and text. A nearby stroke can raise mass
         # without obscuring any of the plotted strokes of the symbol itself.
@@ -248,6 +254,7 @@ class Point:
     y:float
     source:str
     fixed:str=''
+    view:str=''
 
 
 def labels(a,fraction=.55):
@@ -334,21 +341,22 @@ def map_details(entries,box,vx):
     left,top,right,bottom=box
     for name in sorted(set(e['name'] for e in entries)):
         panels=sorted((e for e in entries if e['name']==name),key=lambda p:p['i'])
-        if [p['i'] for p in panels]!=list(range(panels[0]['n'])):
+        if (len(panels)<2 or any(p['n']!=len(panels) for p in panels)
+                or [p['i'] for p in panels]!=list(range(panels[0]['n']))):
             raise ValueError('check detail sequence')
         west=name=='ENTRY'
         x0=left if west else right
         # Both views show the same double line. Compensate for line width by
         # comparing the centre-to-centre separation, not the two ink extents.
         scale=float(np.median([p['width'] for p in panels]))/(2*abs(vx[0 if west else -1]-x0))
-        start=float(np.median([p['end'] for p in entries if p['i']==0 and p['end'] is not None]))
-        stop=float(np.median([p['end'] for p in entries if p['i']==p['n']-1 and p['end'] is not None]))
+        start,stop=panels[0]['end'],panels[-1]['end']
+        if start is None or stop is None or not scale>0:raise ValueError('incomplete detail anchors')
         step=((bottom-top)*scale+stop-start)/(len(panels)-1)
         if not 0<step<start*1.25:raise ValueError('implausible overlap')
         for p in panels:
             for mark,x,y in p['points']:
                 yield Point(p['key'],mark,x0+(x-p['anchor'])/scale,
-                            bottom+(y-start-step*p['i'])/scale,'detail')
+                            bottom+(y-start-step*p['i'])/scale,'detail',view=f"{name}-{p['i']+1}")
 
 
 def equipment(a):
@@ -397,12 +405,8 @@ def containing(b,x,y):
 
 
 def deduplicate(points,tolerance=6):
-    """Only collapse the same type across sheets at the same registration."""
-    out=[]
-    for p in points:
-        if not any(q.sheet!=p.sheet and p.mark==q.mark and math.hypot(p.x-q.x,p.y-q.y)<tolerance for q in out):
-            out.append(p)
-    return out
+    import coincidence
+    return coincidence.issue(coincidence.partition(points,tolerance))[0]
 
 
 def equip_transform(ctrl,ref):
@@ -472,27 +476,27 @@ def count_note_devices(rec,marks,ref,box,power,alarm,note):
 def revise(rec,marks,a,original,latest):
     """Apply a matching instruction to plotted marks strictly within its cloud."""
     changes=[]
-    newer=sorted(rec.matches('^ADD-.*md'),key=lambda o:o.name)
+    from addenda import chronology,position_list,select
+    records=((q.name,plain(rec.text(q))) for q in rec.matches(r'^ADD-.*\.md$'))
     from recordset import lookup
-    for q in newer:
-        change=plain(rec.text(q)).upper().replace('**','')
-        date=lookup(r'DATE OF THIS ADDENDUM:\s*([\d-]+)',change)
-        if date<=latest or 'DELETE' not in change:continue
+    for date,filename,change in chronology(records,latest):
+        if 'DELETE' not in change:continue
         old=lookup(r'DELETE THE (\w+) RECEPTACLES',change)
         new=lookup(r'ONE (\w+) RECEPTACLE EACH',change)
         order=lookup(r'POSITIONS OF THE (.*?) DELETED RECEPTACLES',change)
-        sequence=re.findall(r'FIRST|SECOND|THIRD|FOURTH',order)
+        sequence=position_list(order)
         source=label(marks,rf'RECEPTACLE, {old}, .+WALL-MOUNTED')
         result=label(marks,rf'RECEPTACLE, {new},')
         boundary=cloud(a)
         within=[o for o in original if o.mark==source and containing(boundary,o.x,o.y)]
-        if len(within)<len(sequence) or not sequence or 'FROM THE SOUTH' not in change:
-            raise ValueError('revision requires manual interpretation')
+        chosen,end=select(within,sequence,change)
         original=[o for o in original if o not in within]
-        for o in sorted(within,key=lambda x:-x.y)[:len(sequence)]:
+        for o in chosen:
             original.append(Detection(result,o.x,o.y,o.score,o.coverage,o.pieces))
-        changes.append(f'{q.name.split("_")[0]} dated {date} supersedes sheet issue {latest} in the cloud. '
-                       f'Removed {len(within)} {source} and added {len(sequence)} {result} starting at the south end.')
+        positions=', '.join(map(str,sequence))
+        changes.append(f'{filename} dated {date} supersedes sheet issue {latest} in the cloud. '
+                       f'Removed {len(within)} {source} and added {len(sequence)} {result} at '
+                       f'positions {positions} from the {end} end.')
     return original,changes
 
 
@@ -553,7 +557,15 @@ def census(rec,observations=None):
             exceptions.append((p.sheet,bay,p.mark[1:]))
         else:
             resolved.append(p)
-    unique=deduplicate(resolved)
+    import coincidence
+    overlap=coincidence.partition(resolved)
+    span=coincidence.sensitivity(resolved)
+    if not span.few<=len(overlap.groups)<=span.many:
+        raise ValueError('inconsistent nominal and displaced counts')
+    xmid,ymid=map(np.median,reference)
+    def owner(x,y):
+        return power.get(('NORTH' if y<ymid else 'SOUTH','WEST' if x<xmid else 'EAST'))
+    unique,disputed=coincidence.issue(overlap,owner)
     extra,counts,exits=count_note_devices(rec,marks,reference,box,power,alarm,' '.join(sorted(sources)))
     loc=Counter()
     for p in unique+extra:
@@ -562,5 +574,7 @@ def census(rec,observations=None):
         loc[(p.sheet,p.mark,bay,c)]+=1
     stats=dict(plans=len(power)+1,panels=len(panels),revision=revisions,counts=counts,exits=exits,
                  dropped=len(resolved)-len(unique),drawn=len(unique),keyed=len(extra),ambiguous=ambiguity,
-                 unresolved=exceptions)
+                 unresolved=exceptions,largest_overlap=overlap.largest,ambiguous_grouping=overlap.ambiguous,
+                 tied_grouping=overlap.ties,disputed=disputed,
+                 registration=(span.few,span.many,span.exact_edges,span.changed))
     return marks,loc,stats

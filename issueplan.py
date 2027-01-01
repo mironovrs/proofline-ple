@@ -1,7 +1,9 @@
 """Exact optional-review subsets and small bin partitions, coupled by time and dollars."""
 from datetime import date,datetime,timedelta
 from types import SimpleNamespace
-import re,math,itertools
+import re,math
+from decimal import Decimal,ROUND_HALF_UP
+from review_options import union_options
 from recordset import plain,numeric,number,lookup
 from viewgraph import project,discipline
 
@@ -75,32 +77,8 @@ def sort_key(p,s):
 
 
 def batches(sheets,cap,pages):
-    """Optimal unsplit grouping by symmetry-pruned branch and bound."""
-    by={}
-    for s in sheets:by.setdefault(s.prefix,[]).append(s)
-    groups=sorted(by,key=lambda k:-sum(x.size for x in by[k]))
-    cost={k:(sum(x.size for x in by[k]),len(by[k])) for k in groups}
-    if any(v>cap+.00001 or n>pages for v,n in cost.values()):return
-    lower=max(math.ceil(sum(v[0] for v in cost.values())/cap-.0000001),math.ceil(len(sheets)/pages))
-    def solve(i,bins,free):
-        if i==len(groups):
-            return [[s for s in sheets if s.prefix in subset] for subset in bins]
-        k=groups[i]
-        load,count=cost[k]
-        seen=set()
-        for j,(avail,space) in enumerate(free):
-            sig=round(avail,7),space
-            if sig in seen or load>avail+.00001 or count>space:continue
-            seen.add(sig)
-            bins[j].append(k)
-            free[j]=(avail-load,space-count)
-            answer=solve(i+1,bins,free)
-            if answer is not None:return answer
-            bins[j].pop()
-            free[j]=(avail,space)
-    for m in range(lower,len(groups)+1):
-        chosen=solve(0,[[] for _ in range(m)],[(cap,pages)]*m)
-        if chosen:return sorted(chosen,key=lambda row:sheets.index(row[0]))
+    from signature_room import pack
+    return pack(sheets,cap,pages)
 
 
 def defects(sheets):
@@ -113,10 +91,10 @@ def defects(sheets):
     return out
 
 
-def evaluate(p,group,amend,accept):
+def evaluate(p,group,amend,accept,cache=None):
     changed={group.index}
     direct=set()
-    area=0.
+    area=Decimal(0)
     disagree=0
     for c in group.comments:
         if c.reason:continue
@@ -126,11 +104,16 @@ def evaluate(p,group,amend,accept):
             continue
         direct.add(c.sheet)
         if c.add:direct.add(c.new)
-        area+=c.area
+        area+=Decimal(str(c.area))
         changed.update(c.impacted)
     changed.update(direct)
     sheets=[group.all[k] for k in group.order if k in changed]
-    files=batches(sheets,p.cap,p.pages)
+    if len(sheets)!=len(changed):raise ValueError('missing change footprint')
+    key=frozenset(changed)
+    if cache is not None and key in cache:files=cache[key]
+    else:
+        files=batches(sheets,p.cap,p.pages)
+        if cache is not None:cache[key]=files
     if not files:return
     day_count=math.ceil(len(sheets)/p.speed)+len(files)*p.bdays+disagree*p.ndays
     window=p.post if amend else p.pre
@@ -142,8 +125,9 @@ def evaluate(p,group,amend,accept):
     overflow=[x.no for x in sheets if amend and len(x.history)>=p.height]
     opts={1:len(overflow)*p.replace,2:sum(len(group.sheets[k].blocks)>=3 for k in overflow)*p.spill}
     option=min(opts,key=opts.get) if overflow else 'NONE'
+    charge=Decimal(str(p.sheet))*len(sheets)+Decimal(str(p.area))*area
     ledger=dict(bundles_usd=len(files)*p.setup,
-                sheets_usd=round(p.sheet*len(sheets)+p.area*area,2),
+                sheets_usd=float(charge.quantize(Decimal('.01'),rounding=ROUND_HALF_UP)),
                 added_sheets_usd=p.added*sum(s.added for s in sheets),
                 revision_marks_usd=(p.mark*len(sheets) if amend else 0),
                 overflow_option_usd=opts.get(option,0),non_concurrence_usd=p.dissent*disagree,
@@ -154,23 +138,32 @@ def evaluate(p,group,amend,accept):
               revision_layers=p.fc_layers if amend else [],n_bundles=len(files),
               production_days=day_count,delay_days=delay,backcheck_window_days=window,ledger=ledger,
               title_block_defects=defects(sheets))
-    return SimpleNamespace(group=group,facts=facts,sheets=sheets,files=files,marks=area,accept=accept,
+    return SimpleNamespace(group=group,facts=facts,sheets=sheets,files=files,marks=float(area),accept=accept,
               amend=amend,cost=ledger['total_usd'],changed=changed,option=option,opts=opts,overflow=overflow,
               direct=direct,ready=ready,finish=finish,deadline=milestone)
 
 
 def solve(p,group):
     choices={}
-    fixed={c.name for c in group.comments if not c.reason and not c.optional}
-    flex=[c.name for c in group.comments if c.optional]
-    if len(flex)>14:raise ValueError('use integer program for large packages')
-    for amend in ([True] if group.live else [False,True]):
-        candidates=[]
-        for flags in itertools.product((True,False),repeat=len(flex)):
-            v=evaluate(p,group,amend,fixed|{k for k,on in zip(flex,flags) if on})
-            if v:candidates.append(v)
-        if candidates:
-            winner=min(candidates,key=lambda v:(v.cost,len(v.files),-len(v.accept)))
-            winner.count=len(candidates)
-            choices[amend]=winner
+    feasible={}
+    cache={}
+    states=0
+    if p.area<0:raise ValueError('invalid review price')
+    inputs=[(c.name,not c.optional,c.impacted|{c.sheet}|({c.new} if c.add else set()),c.area)
+            for c in group.comments if not c.reason]
+    score=lambda v:(v.cost,len(v.files),-len(v.accept),v.marks,tuple(sorted(v.accept)))
+    for state in union_options(group.index,inputs):
+        states+=1
+        for amend in ([True] if group.live else [False,True]):
+            v=evaluate(p,group,amend,state.accepted,cache)
+            if not v:continue
+            if v.changed!=state.changed or not math.isclose(v.marks,float(state.extent)):
+                raise ValueError('inconsistent decision state')
+            feasible[amend]=feasible.get(amend,0)+state.count
+            if amend not in choices or score(v)<score(choices[amend]):choices[amend]=v
+    for amend,winner in choices.items():
+        winner.count=feasible[amend]
+        winner.states=states
+        winner.layouts=len(cache)
+    if not choices:raise ValueError('no deliverable drawing package')
     return min(choices.values(),key=lambda v:v.cost),choices

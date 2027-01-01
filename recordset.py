@@ -214,7 +214,8 @@ class Records:
             if q.path not in self.files:
                 data=await read_bounded(agent.session,q)
                 if len(data)!=q.size:raise ValueError('truncated record')
-                self.files[q.path]=data
+                import file_versions
+                self.files[q.path]=file_versions.observe(agent,q.path,data)
         return self
 
     def raw(self,key):

@@ -110,6 +110,10 @@ class CheckDelivery(unittest.TestCase):
 
 
 class CheckAgent(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from test_staged import memory_files
+        memory_files(self)
+
     async def test_no_double_send(self):
         a=Proofline(Fake())
         server=AsyncMock()

@@ -12,6 +12,8 @@ import re
 from types import SimpleNamespace
 import numpy as np
 from recordset import plain, lookup, numeric, dxf
+from drawing_guard import polyline_length
+from procurement import tray,totals,portfolios
 
 # Copper EGC mapping by the next standard maximum OCPD. NFPA 70, Table 250.122.
 COPPER=((20,'12'),(60,'10'),(100,'8'),(200,'6'),(300,'4'),(400,'3'),(500,'2'),
@@ -204,9 +206,8 @@ def read(rec):
         for ent in doc.modelspace().query('LWPOLYLINE'):
             layer=ent.dxf.layer
             if layer.startswith('E-RTE-'):
-                xy=ent.get_points('xy')
-                plans[sheet,layer[6:]]=plans.get((sheet,layer[6:]),0)+sum(
-                    math.dist(a,b) for a,b in zip(xy,xy[1:]))
+                length=polyline_length(ent.get_points('xyb'),ent.closed)
+                plans[sheet,layer[6:]]=plans.get((sheet,layer[6:]),0)+length
     p.lines={}
     for row in rows:
         key,desc,a,b,kind,v,ph,oc,load,pf,install,sheet,cont=row
@@ -248,10 +249,6 @@ def read(rec):
         if p.lines[path[0]].start!=p.origin.split()[0]:raise ValueError('disconnected')
         p.paths[c.id]=path
     return p
-
-
-def tray(c):
-    return 'tray' in c.install.lower()
 
 
 def limit(c,w):
@@ -453,80 +450,29 @@ def groups(p,neighbor_factor=1.):
 
 def width_groups(p):
     lines=[c for c in p.lines.values() if tray(c)]
-    counts=sorted({sum(ns) for ns in product(*[range(c.ccc,c.ccc*c.sets+1,c.ccc) for c in lines])})
+    counts=totals(lines)
     for n in counts:
         choices={c.id:list(independent(p,c,n)) for c in lines}
         if all(choices.values()):yield n,choices
 
 
-def master(p,options,ntray,discount,reserve=0):
-    """Multiple-choice MILP. Integer flags track the union of large phase sizes."""
-    from scipy.optimize import Bounds, LinearConstraint, milp
-    from scipy.sparse import csc_matrix
-    columns=[col for group in options.values() for col in group]
-    m=len(columns)
-    large=sorted({o.phase.size for col in columns for o in col if o.phase.area>p.catalog['CU','1'].area})
-    count=m+len(large)
-    rows=[]
-    lb=[]
-    ub=[]
-    def add(row,lo=-np.inf,hi=np.inf):
-        rows.append(np.pad(row,(0,count-len(row))))
-        lb.append(lo)
-        ub.append(hi)
-    def vector(f):
-        return np.array([sum(f(o) for o in col) for col in columns],float)
-    start=0
-    for group in options.values():
-        idx=np.arange(m)
-        stop=start+len(group)
-        add((idx>=start)&(idx<stop),1,1)
-        for k,size in enumerate(large):
-            row=np.zeros(count)
-            for i in range(start,stop):row[i]=any(o.phase.size==size for o in columns[i])
-            if row.any():
-                row[m+k]=-1
-                add(row,hi=0)
-        start=stop
-    add(np.arange(count)>=m,hi=p.max_size)
-    add(vector(lambda o:o.sets*o.line.ccc if tray(o.line) else 0),ntray,ntray)
-    add(vector(lambda o:o.width),hi=p.tray*p.use)
-    for k,path in p.paths.items():
-        end=p.lines[k]
-        inherited=vector(lambda o:o.pct if o.line.id in path[:-1] else 0)
-        own=vector(lambda o:o.pct if o.line.id==k else 0)
-        if end.mode=='pump':
-            add(inherited+own,hi=p.running-reserve)
-            add(inherited+own*(end.lra/end.vd),hi=p.starter-reserve)
-        elif end.mode=='branch':
-            add(own,hi=p.branch-reserve)
-            add(inherited+own,hi=p.total-reserve)
-        else:add(inherited+own,hi=p.feeder-reserve)
-    conductor=vector(lambda o:o.length)
-    if discount:add(conductor,p.break_ft)
-    else:add(conductor,hi=p.break_ft-1)
-    cost=np.pad(vector(lambda o:o.price(discount)),(0,len(large)))
-    res=milp(cost,integrality=np.ones(count),bounds=Bounds(0,1),
-             constraints=LinearConstraint(csc_matrix(np.array(rows,dtype=float)),lb,ub),
-             options={'time_limit':30,'mip_rel_gap':1e-8})
-    if res.x is None:return
-    plan={o.line.id:o for i,col in enumerate(columns) if res.x[i]>.5 for o in col}
-    if set(plan)!=set(p.lines):raise ValueError('incomplete choice')
-    return SimpleNamespace(plan=plan,ntray=ntray,cost=float(res.fun),discount=discount,
-                           bound=float(res.mip_dual_bound),status=res.status,columns=m)
 
 
-def solve(p,reserve=0,neighbor_factor=1.):
+def solve(p,reserve=0,neighbor_factor=1.,quote=False):
     common=groups(p,neighbor_factor)
-    frontier=[]
-    for n,add in width_groups(p):
-        for d in (0,p.discount):
-            solution=master(p,{**common,**add},n,d,reserve)
-            if solution:frontier.append(solution)
+    trays=list(width_groups(p))
+    frontier=portfolios(p,common,trays,reserve)
     if not frontier:raise ValueError('no complete cable portfolio')
     sol=min(frontier,key=lambda s:s.cost)
     if min(thermal_headroom(p,o) for o in sol.plan.values())<neighbor_factor-1.e-6:
         raise ValueError('thermal headroom disagreement')
     sol.scenarios=[(s.ntray,s.discount,s.cost,s.bound,s.status) for s in frontier]
     sol.cumulative={k:sum(sol.plan[r].pct for r in path) for k,path in p.paths.items()}
+    if quote:
+        uplift=.01
+        tight=[k for k,o in sol.plan.items() if o.amp*o.sets<o.line.current*(1+uplift)-1.e-8]
+        if tight:
+            more=portfolios(p,common,trays,reserve,uplift)
+            alt=min(more,key=lambda s:s.cost,default=None)
+            sol.extra=(uplift,tight,alt)
     return sol

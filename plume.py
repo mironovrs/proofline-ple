@@ -5,6 +5,9 @@ import re
 from types import SimpleNamespace
 from office import Grid,Memo
 from recordset import plain,numeric,number,lookup
+import sampling_grid
+from iteration_review import effort,loosened,profiles
+from printed_scale import compare_printed
 
 
 def diameter(q_watts,rho,cp,temp,g):
@@ -14,14 +17,8 @@ def diameter(q_watts,rho,cp,temp,g):
 
 def timing(width,coefficient,startup,min_periods,samples):
     """Quantize conservatively in the two directions required by a control dictionary."""
-    if min(width,coefficient,min_periods,samples)<=0 or startup<0:raise ValueError('physics')
-    freq=coefficient/math.sqrt(width)
-    t=1/freq
-    interval=math.floor(1e4*t/samples+1e-10)/1e4
-    stop=math.ceil(100*(startup+min_periods*t)-1e-10)/100
-    if not interval or interval*samples>t+1e-12 or stop-startup+1e-12<min_periods*t:
-        raise ValueError('timing resolution')
-    return freq,t,interval,stop
+    clock=sampling_grid.choose(width,coefficient,startup,min_periods,samples)
+    return 1/clock.period,clock.period,float(clock.interval),float(clock.end)
 
 
 def duration(seconds):
@@ -137,6 +134,51 @@ def site_check(m,a):
           'is not a measured thermodynamic pressure.')
 
 
+def check_study(m,a):
+    """Keep the original scale visible even if the arithmetic exposes a discrepancy."""
+    try:
+        audit=compare_printed(a.study,a.fine)
+    except ValueError:
+        return
+    left,right=map(float,audit.decimal_bounds())
+    written=tuple(map(float,audit.printed))
+    txt=(f'Allow every reported input half a unit in its last printed place, including source power. '
+         f'For D*⁵ = Q̇² / ((ρ cₚ T)² g), increase Q̇ and decrease the other four inputs for the high '
+         f'endpoint. Reverse them for the low endpoint. This encloses D* in {left:.4f} to {right:.4f} m. '
+         f'The filed figure represents {written[0]:.4f} to {written[1]:.4f} m. ')
+    txt+=('The intervals overlap.' if audit.overlaps() else
+          'Rounding alone cannot reconcile these figures. Retrieve the actual inputs before revising the stated scale.')
+    lo,hi=left/a.local,right/a.local
+    same=label(lo,a.low,a.high)==label(hi,a.low,a.high)==label(a.ref/a.local,a.low,a.high)
+    m.add('Can the printed precision explain the difference?',txt+
+          f' At the nominal local spacing this gives D*/dx from {lo:.2f} to {hi:.2f}. '+
+          ('The classification holds throughout.' if same else 'Check the classification at both limits.')+
+          ' This tests decimal precision alone. It leaves physical uncertainty open.')
+
+
+def grid_history(m,a):
+    pattern=r'Solver summary\s*:\s*(\w+)\s+grid\s+\(background dx = ([\d.]+) m\)'
+    groups=list(re.finditer(pattern,a.study,re.I))
+    if len(groups)!=3:return
+    rows=[]
+    for i,group in enumerate(groups):
+        body=a.study[group.end():groups[i+1].start() if i+1<len(groups) else len(a.study)]
+        hit=re.search(r'T_peak\s*=\s*([\d.]+) K.*?U_z_peak\s*=\s*([\d.]+) m/s',body,re.S)
+        if not hit:return
+        rows.append((float(group[2]),float(hit[1]),float(hit[2])))
+    rows.sort(reverse=True)
+    if len(set(r[0] for r in rows))<3:return
+    dt,turn_t=profiles([r[1] for r in rows])
+    dv,turn_v=profiles([r[2] for r in rows])
+    m.add('Mesh sensitivity for the appendix',Grid(
+          ['Background edge','Peak temperature','Peak vertical speed'],
+          [(f'{h:g} m',f'{t:g} K',f'{v:g} m/s') for h,t,v in rows],numeric=(0,1,2)),
+          f'[R1] Successive changes towards smaller spacing are {dt[0]:+g} K and {dt[1]:+g} K, '
+          f'then {dv[0]:+g} m/s and {dv[1]:+g} m/s for speed. '+
+          ('Both monitors reverse direction. ' if turn_t and turn_v else '')+
+          'The LES filter changes with the mesh. Use the three grids for sensitivity only, outside the formal verification.')
+
+
 def resolution(m,a):
     z=a.ref*a.h
     r=a.ref/a.local
@@ -168,6 +210,7 @@ def resolution(m,a):
           f'The local value {r:.2f} is {label(r,a.low,a.high).lower()} ({a.low:g}–{a.high:g}). '+
           ('That denotes excess spatial resolution and compute expense, not under-resolution. ' if r>a.high else '')+
           f'With the filed scale a band-compliant edge would be {a.ref/a.high:.3f}–{a.ref/a.low:.3f} m.')
+    check_study(m,a)
     m.add('Admissibility of the energy evidence',
           f'[R1] reports k_res/(k_res + k_sgs) = {100*a.frac:g}% at the centreline probe, '
           f'{a.h:g}D* or {z:.2f} m above the source top. This {"meets" if k else "misses"} '
@@ -200,9 +243,9 @@ def resolution(m,a):
           f'{a.engineer} should revise [R2] §6 and Appendix C. Move Verification ahead of Results and '
           'Validation under [R3] §§3 and 6. Put the actual LES subgrid closure, power, D*, local edge, cell count, '
           'local index, energy fraction, location, window and exceptions in that body. Move the three-grid '
-          'table to a sensitivity appendix. The LES filter changes with the mesh, and the peak monitors reverse '
-          'direction. No Richardson GCI. Record the single-criterion margin and obtain the specific '
+          'table to a sensitivity appendix. Omit Richardson GCI. Record the single-criterion margin and obtain the specific '
           'reviewer tick under §7. A clerical edit alone cannot establish the missing physical evidence.')
+    grid_history(m,a)
 
 
 
@@ -229,8 +272,14 @@ def residual_bands(text):
     for k in ('Ux','p'):
         lo,hi=bands[k.lower()]
         widths.append(f'{k} {lo:.3g}–{hi:.3g} (max/min {hi/lo:.2f}×)')
+    try:changes=loosened(text,first,last,bands)
+    except ValueError:changes=[]
+    for change in changes:
+        low,high=change.multiples
+        widths.append(f'{change.name} changed from {change.old:g} to {change.new:g} at iteration {change.step}. '
+                      f'The envelope spans {low:.2f}–{high:.2f} times the relaxed threshold')
     return (f'[R8] Iterations {first}–{last} give these initial residual ranges after startup. '
-            +', '.join(widths)+'. These spans quantify the variability. They give no decay rate or period')
+            +'. '.join(widths)+'. These ranges cannot establish a period')
 
 
 def time_record(a):
@@ -279,7 +328,7 @@ def time_record(a):
                        'deltaT':a.template['deltaT'],'writePrecision':a.template['writePrecision']})
     a.freq,a.t,a.interval,a.stop=timing(a.width,a.c,a.start,a.nmin,a.pts)
     a.controls.update(writeInterval=f'{a.interval:.4f}',endTime=f'{a.stop:.2f}')
-    if a.pts*a.interval>a.t or a.stop-a.start<a.nmin*a.t-1.e-12:raise ValueError('time block failed')
+    a.regular=sampling_grid.choose(a.width,a.c,a.start,a.nmin,a.pts)
 
 
 def disposition(m,a):
@@ -342,11 +391,16 @@ def disposition(m,a):
         return v
     result={**a.d,**a.controls}
     if not all(k in result for k in settings):raise ValueError('incomplete controls')
+    dictionary=sampling_grid.block(result,a.regular)
+    storage=a.regular.history(result['maxDeltaT'])
     rows=[(k,format_value(k,a.d),format_value(k,result),'Keep' if a.d.get(k)==result[k] else 'Change') for k in settings]
     m.add('Fresh transient  /  time-control dictionary',
           f'Use the reference ceiling from [R10] and its conservative initial step. Restart from the '
           f'clean initial directory, never latestTime from the failed job. [R8] stopped after '
           f'{a.enditer:g} outer iterations despite the endTime entry in [R9].',
+          'Time entries for controlDict, with physical seconds implicit. Keep the remaining output entries '
+          'as specified in the comparison. Residual controls belong in the solution dictionary.',
+          dictionary,
           Grid(['Entry','As supplied [R9]','Set for run','Action'],rows,widths=(1.28,.97,1.21,.56)),
           'The required time controls in §4 and the reference maxDeltaT govern. Match reference '
           'write precision as an additional housekeeping choice. Treat the delivered initial increment '
@@ -367,9 +421,21 @@ def disposition(m,a):
           f'refinements the source edge is {a.local:g} m and local index {a.ref/a.local:.2f}. Check '
           f'the production region itself and the Pope fraction anew. The study value {100*a.frac:g}% '
           'does not establish performance on this mesh, the coupled wall or a steady RAS run.')
+    m.add('Recorded history  /  check before fitting spectra',
+          f'Assume regular writes from time zero with no restart. At and after provisional clearance, '
+          f'write indices {storage.start_index} through {storage.end_index} supply {storage.count} samples. '
+          f'The first and last are only {float(storage.span):.2f} s apart. '+
+          (f'This also spans the required {a.nmin:g} cycles.'
+           if storage.covers else
+           f'The continuous run meets the duration requirement. The stored endpoints alone span less than '
+           f'{a.nmin:g} periods. Capture exact window boundaries with the monitors or extend through write '
+           f'{int(storage.first_complete/a.regular.interval)} if full-span field snapshots are needed. '
+           'Recompute the indices if startup persists.'),
+          f'Landing on every write under the step cap requires at least {storage.aligned_steps:,} steps '
+          f'including the final partial interval. A calculation using only the duration and cap would require '
+          f'at least {storage.free_steps:,}. Neither count predicts solver cost.')
     rate=a.wall/a.sample
-    per=rate*a.stop
-    matrix=per*len(a.cases)
+    per,matrix=effort(a.wall,a.sample,a.stop,len(a.cases))
     delta=number(a.controls['maxDeltaT'])
     m.add('Solver wall clock  /  planning only',
           f'Use [R1] {a.grid.lower()} timing of {duration(a.wall)} over {a.sample:.2f} s of simulated time, '
@@ -407,8 +473,8 @@ def compute(rec,ins):
         dates=re.findall(r'\d\d?/\d\d?/\d{4}',ins)
         if dates:m.meta.append(('Date',dates[0]))
         m.subject=a.identity+'   /   '+a.case+'   /   Steady solve, attempt 3   /   Rev A'
-        m.decision=(f'Reject the steady result. Do not start a fourth steady solve. The observed '
-            f'{a.observed:.2f} s period agrees with the expected {a.t:.2f} s plume oscillation. '
+        m.decision=(f'Reject the steady result. Do not start a fourth steady solve. The operator’s estimate of '
+            f'{a.observed:.2f} s is compared below with the expected {a.t:.2f} s plume oscillation. '
             'Authorize only the corrected transient LES configuration below, subject to reviewer release.')
         m.fixed_review=True
         if rec.matches('runtime.projection.*eml'):

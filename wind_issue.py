@@ -7,13 +7,14 @@ from exports import canvas,outline,caption,drawing,schedule
 from calcbook import Pages,NAVY,GREEN,GOLD,SLATE,PALE
 from issue import bundle,reopen
 import wind
+import wall_criteria
 
 COLLECT=[r'^task.md$',r'^(?:EOR-|SJ-|SR-|ALTA-|WT-|TS-|Spec_|OBD-|T-\d+|CDS-B|KRS-|S-201_|'
-         r'PC-S01|.*AHJ_Letter|.*Federated_Model|.*template\.).*']
+         r'PC-S0[12]|.*AHJ_Letter|.*Federated_Model|.*template\.).*']
 
 
-def ids(rec):
-    """Use short document numbers from the issued list, never a transport filename as the number."""
+def references(rec):
+    """Keep the issuer's number for joins and a unique issued file for the reviewer."""
     titles={k:rec.one(q).name for k,q in {
         'criteria':'^EOR-.*criteria','scope':'T-.*Transmittal','ahj':'AHJ_Letter','survey':'^ALTA-',
         'study':'Boundary.Layer.Wind','deck':'^CDS-B','chord':'^KRS-CH','hardware':'^KRS-CN',
@@ -23,14 +24,17 @@ def ids(rec):
            for k,t in titles.items()}
     # Use a stable document number for joins. Bind the release separately
     # against the issued transmittal, not a local transport filename alone.
-    return names
+    active={v.name for v in rec.items if v.path in rec.files}
+    if active and not set(titles.values())<=active:raise ValueError('cited wind record not available')
+    return names,titles
 
 
 def register(rec,p):
-    book=ids(rec)
+    book,titles=references(rec)
+    addresses=titles
     result=[]
     def add(source,clause,rule,value,units='basis',items='All cases'):
-        result.append((book[source],clause,rule,str(value),units,items))
+        result.append((addresses[source],clause,rule,str(value),units,items))
     def revision(k,pattern):
         release=lookup(r'_Rev([A-Z0-9]+)\.',rec.one(pattern).name)
         if not re.search(re.escape(book[k])+r'[^\n]*? '+re.escape(release)+r' \d{4}-\d\d-\d\d issued',p.trans):
@@ -43,16 +47,16 @@ def register(rec,p):
     add('scope','Note 5','Use federated model for as-built dimensions','IFC','record','Piers')
     add('scope','Note 6','Confirm panel elevations against survey','Roof line scan','record','Loads')
     add('scope','Note 9','Use current roof framing drawing',revision('plan','S-201_.*dxf'),'revision','Geometry')
-    add('ahj','1','Building code','IBC','code','Design basis')
+    add('ahj','1','Building code','IBC '+p.edition,'code','Design basis')
     add('ahj','2','Basic wind speed',p.speed,'mph')
-    add('ahj','2','Exposure and risk class','C and III')
+    add('ahj','2','Exposure and risk class',p.exposure+' and '+p.risk)
     add('ahj','2','Wind directionality',p.kd,'factor')
     add('ahj','2','Ground effects','Site-specific study','method','Kzt')
     add('ahj','3','Include plan irregularity','Semi-rigid')
     add('survey','1','Benchmark elevation '+p.bm,p.elevation,'ft','Ke')
     add('topo','4','Topographic multiplier',p.kzt,'factor','Kzt')
     add('scan','3','Deck elevation',p.h,'ft','Piers and pressures')
-    add('scan','4','Typical top of panel',min(w.top for w in p.panels.values()),'ft','Parapets')
+    add('scan','4','Typical top of panel',p.typical,'ft','Parapets')
     add('scan','5.2','Screen elevation',p.screen,'ft','North screen')
     add('scan','5.3','Gross screen exposure','Solid')
     add('scan','5.1','Mechanical screen','Integral precast','material','North')
@@ -78,10 +82,12 @@ def register(rec,p):
     exponent=lookup(r'\^\(([\d.]+/[\d.]+)\)',p.spec)
     add('criteria','4.2','Power law exponent',exponent,'ratio','Kz')
     add('criteria','4.4','Exponential coefficient in elevation correction',f'{-p.altitude_factor:.7f}','1/ft','Ke')
-    add('criteria','4.5','Set-out of perimeter lines',', '.join(p.lines),'identifier','Plan and stations')
+    if p.shop:
+        addresses['elevations']=rec.one('^PC-S02.*dxf').name
+        add('scope','11','Shop elevation issue',p.shop.revision,'revision','Piers')
+        add('elevations','Note 4','Fabrication limits','Check field cuts in the coordinated model','basis','Piers')
     add('criteria','6.6','Dimensions across wind',f'{p.width:g}, {p.depth:g}','ft','Torsion')
     add('criteria','6.6','Apply couple about area centroid','Nodal area and radius','weight','Torsion')
-    add('criteria','9.2','Framing axial rigidity','Area times modulus divided by spacing','kip/ft','Mesh')
     add('criteria','9.6','Reported wall reaction','Signed sum of pier actions','kip','ShearWalls')
     add('criteria','9.6','Governing member force','Peak absolute axial action','kip','Chords')
     add('criteria','12','Use coordinated model for openings',book['model'],'IFC','Piers')
@@ -89,58 +95,55 @@ def register(rec,p):
     add('framing','Framing','Equivalent axial area for girders',p.girder_area,'in2','EAx')
     add('deck','Table 3','Strength, stiffness and rate','Match all on the same product code','per deck type','DeckZones')
     add('chord','Table 1','Weight and both allowables','Use the same section throughout each line','per section','Chords')
-    add('criteria','5.3','Model precedence','Resolve differences against coordinated solids','as built','Piers')
     add('criteria','5.5','Height for stiffness','Deck elevation excluding parapet','datum','Piers')
     add('criteria','6.4','Roof line intensity','Sum the patch reactions then divide by full wall length','plf','Wall loads')
-    add('criteria','6.6','Couple basis','Reduced resultant in wind direction','kip','Torsion')
-    add('criteria','8.2','Reference for travel','Stiffness-weighted support mean','axis','Drift')
+    add('hardware','2.2','Field-welded angle','Install above the deck following placement','sequence','Embeds')
     add('owner','4.1','Lateral support','Precast shear walls','system','Piers')
     add('owner','4.3','Integral screen','Part of panel','scope','Parapets')
     add('owner','4.5','Deck finish','Primed','finish','DeckZones')
     for s,t,v,u in [
-        ('2','Wind standard','ASCE/SEI 7-16','code'),('3.1','Base load level','Strength','basis'),
+        ('2','Wind standard','ASCE/SEI '+p.standard,'code'),('3.1','Base load level','Strength','basis'),
         ('3.2','Lateral package','Wind only','scope'),('3.3','Report ASD',p.asd,'W'),
         ('4.1','Enclosure and exposure','Enclosed, C','site'),('4.1','Internal pressure','Cancels in lateral resultant','basis'),
         ('4.2','Directionality factor',p.kd,'factor'),('4.2','Velocity constant',p.mult,'psf per mph squared'),
         ('4.2','Minimum evaluation height',p.zmin,'ft'),('4.2','Exposure constant',p.kz,'factor'),
         ('4.2','Gradient height',p.zg,'ft'),('4.3','Use site topography',book['topo'],'source'),
-        ('4.4','Ground elevation reduction','Exponential in benchmark elevation','Ke'),
-        ('4.5','Wind directions and principal-axis torsion','All listed cases','scenarios'),
+        ('4.5','Wind directions, torsion and line origins','All cases on '+', '.join(p.lines),'scenarios'),
         ('5.1','Panel-to-panel shear transfer','None','assumption'),
         ('5.2','Concrete elastic modulus',p.ec,'ksi'),('5.2','Shear modulus divided by elastic modulus',p.ratio,'ratio'),
         ('5.2','Concrete strength',numeric(r"Panel concrete f' *c = (\d+) psi",p.spec),'psi'),
         ('5.2','Concrete unit weight',p.concrete,'pcf'),('5.3','Current geometry prevails','Federated model and scan','basis'),
         ('5.4','Minimum full-height pier width',p.minleg,'ft'),('5.5','Series flexure and shear compliance','Cantilever','k'),
-        ('5.5','Cantilever shear deformation coefficient',1.2,'factor'),
+        ('5.5','Cantilever shear deformation coefficient',p.method.shear,'factor'),
         ('5.6','Panel shear','Sum of its pier forces','kip'),('5.7','Base shear','Check capacity per gross length','kip/ft'),
         ('5.8','Self-weight on gross panel',p.anchor_factor,'D'),('5.8','Tie-down lever','Full length','ft'),
         ('6.1','Pressure reference','Roof for wall, top for parapet','psf'),
         ('6.2','Patch dimensions','IFC length and study bands','ft'),
         ('6.3','Area includes framed openings','Gross','sf'),('6.4','Parapet lever arm','Resultant times z/h','kip'),
         ('6.5','Force orientation','Inward normal','direction'),
-        ('6.6','Torsional case reduction',p.torsion,'factor'),
+        ('6.6','Torsional reduction on wind-axis resultant',p.torsion,'factor'),
         ('6.6','Signed eccentricity',max(e for az,e in p.cases.values()),'B'),
         ('7.1','Deck selection','Uniform within zone','zone'),
         ('7.2','Local shear demand','Peak anywhere','plf'),('7.3','Span adjustment','Stiffness only','factor'),
-        ('8.1','Acceptance checks','ASD','basis'),('8.2','Support-relative displacement',p.maxtravel,'in'),
-        ('8.3','Pier drift limit','h/400','in'),('9.1','Mesh sizes',', '.join(map(str,p.level.values())),'ft'),
+        ('8.1','Acceptance checks','ASD','basis'),('8.2','Movement from stiffness-weighted support mean',p.maxtravel,'in'),
+        ('8.3','Pier drift limit',f'h/{p.method.drift:g}','in'),('9.1','Mesh sizes',', '.join(map(str,p.level.values())),'ft'),
         ('9.2','Bilinear plane stress, full quadrature','2 x 2','Gauss'),
-        ('9.2','Smeared framing, no axial credit for deck',p.steel,'ksi'),
+        ('9.2','Smeared framing EA per spacing, no deck axial credit',p.steel,'ksi'),
         ('9.2','Convert shear stiffness to kip per foot',12,'in/ft'),
         ('9.3','Chord and collector axial bars',p.steel,'ksi'),
         ('9.4','Pier spring location','Nearest node to midpoint','node'),
         ('9.5','Consistent loading','Linear hats','distribution'),
         ('9.6','Station shear','Nearest edge cell centre','plf'),
-        ('9.7','West reaction convergence',5,'percent'),('9.7','Reporting mesh','L2','level'),
+        ('9.7',f'Reaction convergence {p.method.line} under {p.method.case}',p.method.change,'percent'),('9.7','Reporting mesh','L2','level'),
         ('9.8','Run verification example','VE-1','check'),
         ('10.1','One section per line','Full length','member'),
         ('10.2','Axial envelope','Tension and compression','kip'),
         ('10.3','Collectors at notch and well','Include both','member'),
         ('11.1','Calculation sheets','Letter portrait','format'),
         ('11.2','Show both principal directions','Plans','drawing'),
-        ('11.2.1','Quarter point stations','0.25, 0.50, 0.75','fraction'),
-        ('11.3','Relative reporting tolerance',7.5,'percent'),
-        ('11.3','Absolute floors for shear, force and displacement','25, 2, 0.05','plf, kip, in')]:
+        ('11.2.1','Report station fractions',', '.join(f'{v:g}' for v in p.method.points),'fraction'),
+        ('11.3','Relative reporting tolerance',p.method.deviation,'percent'),
+        ('11.3','Absolute floors for shear, force and displacement',', '.join(f'{v:g}' for v in p.method.floors),'plf, kip, in')]:
         add('criteria',s,t,v,u)
     for src,s,t,v,u,item in [
         ('owner','4.4','Travel limit',p.maxtravel,'in','Diaphragm'),
@@ -158,21 +161,22 @@ def register(rec,p):
         ('deck','Note 5','Use erected rates including fasteners','Installed','USD/sf','Cost'),
         ('chord','Note 1','Continuous plate','Full-strength splice','detail','Chords'),
         ('chord','Note 2','Compare axial load to table','ASD','basis','Chords'),
-        ('chord','Note 3','Compression restraint spacing',5,'ft','Chords'),
+        ('chord','Note 3','Compression restraint spacing',p.bracing,'ft','Chords'),
         ('chord','Note 4','Installed steel',p.barprice,'USD/lb','Cost'),
         ('hardware','2.1','Embed capacity',p.weld,'kip','E1'),
         ('hardware','2.3','Maximum embed spacing',p.embed_spacing,'ft','E1'),
-        ('hardware','2.3','Minimum embeds',2,'per panel','E1'),
+        ('hardware','2.3','Minimum embeds',p.minimum,'per panel','E1'),
         ('hardware','2.4','Embed rate',p.weldprice,'USD','E1'),
         ('hardware','3.1','Base shear capacity',p.base,'kip/ft','B1'),
         ('hardware','3.2','Fixed base connection','No field change','detail','B1'),
         ('hardware','4.1','Hold-down trigger','Insufficient self weight','moment','T1'),
         ('hardware','4.2','Tie-down capacity',p.tie,'kip','T1'),
         ('hardware','4.3','Tie-down rate',p.tieprice,'USD/panel','T1'),
-        ('hardware','5','Magnetic particle sampling',10,'percent','E1')]:
+        ('hardware','5','Magnetic particle sampling',p.inspect,'percent','E1')]:
         add(src,s,t,v,u,item)
-    for i,desc in enumerate(['Complete schedule rows','Calculation and basis tables',
-                            'Layered plan views','Requirement traceability'],5):
+    for i,desc in enumerate(['Forces in kips and distributed loads in plf','Grid origin southwest, east and north positive',
+                            'Single archive','Complete schedule rows','Calculation and basis tables',
+                            'Layered plan views','Requirement traceability'],2):
         add('spec','1.'+str(i),desc,'Applied','issue rule','Package')
     for r in result:
         if not all(str(cell).strip() for cell in r):raise ValueError('incomplete requirement')
@@ -210,6 +214,29 @@ def tables(p,z):
     return result
 
 
+def peak_note(p,field):
+    return (f'The auxiliary {field.step:g} ft grid has {field.count:,} active cells. '
+            f'The largest centre demand divided by capacity is {field.raw:.4f} '
+            f'in {list(p.zones)[field.zone]} at ({field.x:g}, {field.y:g}) ft, '
+            f'case {list(p.cases)[field.case]}. '
+            f'{field.overloads} cells exceed unity in at least one case. '
+            f'On the original L2 footprints, averaging signed shear within each case '
+            f'before taking magnitudes gives a maximum ratio of {field.fixed:.4f}.')
+
+
+def corner_work(p,z):
+    """Reconstruct cell properties from the selected rows of the source catalogues."""
+    import virtual_work
+    mesh=z.model
+    special=list(p.zones).index(p.special)
+    ey=p.steel*p.joist_area/np.where(mesh.zone==special,p.bay_pitch,p.joist_pitch)
+    ex=p.steel*p.girder_area/p.girder_pitch
+    shear=[12*p.stock[code][-2]*(p.spanfactor if i==special else 1.) for i,code in enumerate(z.deck)]
+    area=[p.plates[code][1]*p.steel for code in z.rods]
+    certificate=virtual_work.verify(mesh,z,mesh.force,ex,ey,shear,area,[s.k for s in p.piers])
+    return virtual_work.note([certificate])
+
+
 def basis(p,z,note=''):
     q=lambda pattern:lookup(pattern,p.spec)
     rev=lookup(r'^(.*?Criteria Rev \d+)',p.spec)
@@ -227,11 +254,12 @@ def basis(p,z,note=''):
     out+=['','Scenarios above govern by absolute in-plane wall reaction. Pressures and station envelopes '
         'are separately recoverable from the schedule.','',
         '## Conflicts and dispositions','',
+        p.shop.summary() if p.shop else 'No independent shop elevation comparison was available.','',
         f'Reconstructed {len(p.panels)} wall profiles and all related openings from the IFC sweeps. '
         f'{p.nchecks} comparisons against property sets give maximum absolute difference '
         f'{p.geometry_error:.2g} ft after unit conversion and rounding. Each wall line covers the '
         'prescribed interval with no gaps or overlaps. This checks internal geometry, not field conditions.','',
-        f'The current transmittal and AHJ govern. Use Risk Category III, Exposure C, V = {p.speed:g} mph '
+        f'The current transmittal and AHJ govern. Use Risk Category {p.risk}, Exposure {p.exposure}, V = {p.speed:g} mph '
         f'and the site study Kzt = {p.kzt:g} in place of the earlier speed and unit topographic multiplier. '
         f'Use NAVD 88 benchmark {p.bm} at {p.elevation:,.2f} ft for Ke. Retire the preliminary roof, '
         'panel and criteria issues. Exclude the other building study. Use the notched plan and the well, '
@@ -248,7 +276,7 @@ def basis(p,z,note=''):
         'uses uniform smeared axial stiffness. Reserve the higher hardware counts.','',
         'Use line-average roof reactions with consistent endpoint weights and an area-based pure torsion couple. '
         'A parapet reaction can exceed its own force at the roof. Internal pressure cancels. '
-        'Use nearest boundary-cell centres at quarter points, with the smaller coordinate first for exact ties. '
+        'Use nearest boundary-cell centres at the requested stations, with the smaller coordinate first for exact ties. '
         'Use stiffness-weighted support means for relative travel and full spring displacement for pier drift.','',
         f'As a sensitivity study, allow every wall Cp to vary independently within {z.box.cp:g} of its '
         'mean. Hold the net parapet coefficients fixed. This is a conservative box around the '
@@ -257,7 +285,33 @@ def basis(p,z,note=''):
         f'for this box and the distribution check at a premium of USD {z.cost-z.nominal[2]:,.2f}.','',
         f'Installed cost USD {z.cost:,.2f}. Search evaluated {len(p.trace)} distinct designs. '
         'This is a checked discrete selection without a global optimality claim.']
+    if hasattr(z,'refined'):
+        start,amount,screened,tried=z.refined
+        out+=['','## Local stress sensitivity','',peak_note(p,z.field),'',
+              f'The first order had a fine-grid peak ratio of {start.raw:.4f} at USD {amount:,.2f}. '
+              f'Screened {screened} catalogue moves and ran {tried} additional fine solves. '
+              'The reporting mesh and prescribed convergence test remain unchanged. '
+              'Convergence of a support force cannot establish convergence of a local maximum. '
+              'Confirm the physical transfer width and corner detailing before construction.']
+        if hasattr(z,'repricing'):
+            base,bound,steps,fine=z.repricing
+            out+=['',f'With chord sizes fixed, the least expensive deck and minimum embed count give a '
+                   f'lower cost bound of USD {bound:,.2f}. This omits ties and extra embeds. '
+                   f'From the verified order at USD {base:,.2f}, a cost search tested {steps} alternatives, '
+                   f'including {fine} additional fine stress solves. The resulting reduction is '
+                   f'USD {base-z.cost:,.2f}. The bound need not be feasible.']
+        if z.field.raw>1:
+            out+=['','Hold the affected detail for review. A low average can hide a local exceedance.']
+        if not z.additional_checks:
+            fails=[f'{name} / {key} {v:.4f}' for name,ratios in (
+                ('design',z.ratios),('alternate',z.alt),('pressure',z.box.ratios),('L3',z.mesh_ratios['L3']))
+                for key,v in ratios.items() if not 0<=v<=1]
+            out+=['','Further engineering review required for '+', '.join(fails)+'.']
+        if hasattr(z,'adjoint_warning'):out+=['',z.adjoint_warning]
+    elif hasattr(z,'audit_error'):out+=['',z.audit_error]
     if max(z.ratios.values())>1:out+=['','Hold for revision of '+', '.join(k for k,v in z.ratios.items() if v>1)+'.']
+    out+=['','## Sampling at station ties','',wall_criteria.station_note(p,z)]
+    out+=['','## Independent nodal equilibrium','',corner_work(p,z)]
     if note:out+=['','## Coordination question','',note]
     return '\n'.join(out)+'\n'
 
@@ -290,7 +344,7 @@ def report(p,z):
     b=Pages('Semi-rigid roof diaphragm','WIND   /   LATERAL SYSTEM','ASD   /   '+z.level+'   /   0.6W')
     b.page_start('Wind pressures and roof reactions','Design basis   /   Sites, patches and the cantilever above the roof')
     b.sub('01   Site pressure')
-    b.note(f'AHJ wind {p.speed:g} mph, exposure C, enclosed. Basic velocity pressure equals '
+    b.note(f'AHJ wind {p.speed:g} mph, exposure {p.exposure}, enclosed. Basic velocity pressure equals '
            f'{p.mult:g} Kz Kzt Kd Ke V squared. Kd = {p.kd:g}, Kzt = {p.kzt:g}. '
            f'Benchmark {p.bm} at {p.elevation:,.2f} ft gives Ke = {p.ke:.5f}. Gross patch areas include openings. '
            'Do not add internal pressure to the lateral resultant.')
@@ -339,7 +393,7 @@ def report(p,z):
         for i,(k,q) in enumerate(zip(p.zones,z.deck))],[.75,1.53,.76,1,1,1,.7],range(2,7),17)
     b.note(f'* kip/in. The {p.special} stiffness multiplier is {p.spanfactor:g}. '
            f'Capacity equals nominal divided by {p.omega:g}. Demand is the maximum absolute cell result '
-           'in the zone. Edge quarter stations are samples, not the strength envelope.')
+           'in the zone. Reported stations are samples, not the strength envelope.')
     b.page_start('Chord forces and panel design','Installed line sections   /   All bar intervals and all load directions')
     b.sub('07   Chords and collectors   /   axial envelope')
     b.table(['Line','Section','Length, ft','Demand, kip','Capacity*, kip','D/C'],
@@ -352,13 +406,13 @@ def report(p,z):
     w=list(p.panels.values())[critical]
     b.note(f'{len(p.piers)} full-height piers on {len(p.panels)} independent panels. Drop legs under {p.minleg:g} ft. '
         f'Use h = {p.h:g} ft to deck, Ec = {p.ec:g} ksi and G = {p.ratio:g} Ec. Add flexural compliance '
-        'h^3/(3 Ec I) and shear compliance 1.2h/(GA) in inches before inversion. Sum leg forces by panel.')
+        f'h^3/(3 Ec I) and shear compliance {p.method.shear:g}h/(GA) in inches before inversion. Sum leg forces by panel.')
     b.note(f'Controlling base {w.name}. Demand {z.peak[critical]:.2f} kip versus {p.base*w.length:.2f} kip. '
         f'Moment {p.h*z.peak[critical]:.2f} kip-ft. Gross weight {z.own[critical]:.2f} kip, '
         f'stabilizing moment {p.anchor_factor*z.own[critical]*w.length*.5:.2f} kip-ft. '
         f'Use a {p.tie:g} kip pair assembly at the full lever arm wherever needed.')
     b.note(f'Provide {z.embeds.sum()} embeds at {p.weld:g} kip each, spacing no greater than '
-           f'{p.embed_spacing:g} ft and two minimum per panel. Provide {z.tied.sum()} tie-down pairs. '
+           f'{p.embed_spacing:g} ft and {p.minimum} minimum per panel. Provide {z.tied.sum()} tie-down pairs. '
            'Counts repeated per leg are totals for that panel.')
     b.page_start('Mesh audit and acceptance','DIAPH-MT   /   Four-node bilinear elements, full quadrature, no artificial constraints')
     b.sub('09   Method check   /   independent strength-level example')
@@ -411,10 +465,9 @@ def report(p,z):
 
 
 def plan(p,z):
-    from ezdxf.enums import TextEntityAlignment
+    import plan_audit
     d,m=canvas(2,{'S-DIAP-SHEAR':4,'S-DIAP-ZONE':9,'S-WALL-REAC':3,'S-CHRD':2,
                   'S-COLL':6,'S-ANNO-TEXT':7,'S-GRID':8})
-    step=z.model.h
     def mark(s,x,y,size=2.2,center=True):
         caption(m,'S-ANNO-TEXT',s,x,y,size,center)
     def line(layer,a,b,color=None):
@@ -425,14 +478,15 @@ def plan(p,z):
         case=next(i for i,row in enumerate(p.cases.values()) if row==(az,0))
         key=list(p.cases)[case]
         move=np.array([offset,0])
-        mark(f'{direction}   /   {key}   /   ASD',offset,p.depth+39,5,False)
-        mark('DIAPHRAGM SHEAR IN PLF    /    REACTIONS IN KIP    /    PLAN FT',offset,p.depth+30,2.4,False)
+        mark(f'{direction}   /   {key}   /   ASD',offset,p.depth+44,5,False)
+        mark('PLAN FT    /    EDGE SHEAR PLF    /    IN-PLANE WALL ACTION KIP',offset,p.depth+35,2.4,False)
         for l in p.grids:
             line('S-GRID',np.asarray(l.start)+move,np.asarray(l.end)+move)
         for i,(tag,g) in enumerate(p.zones.items()):
             g=g.buffer(0)
-            m.add_lwpolyline([np.asarray(xy)+move for xy in list(g.exterior.coords)[:-1]],
-                             close=True,dxfattribs={'layer':'S-DIAP-ZONE'})
+            for vertices in plan_audit.loops(g):
+                m.add_lwpolyline([np.asarray(xy)+move for xy in vertices],
+                                 close=True,dxfattribs={'layer':'S-DIAP-ZONE'})
             lab=g.representative_point()
             mark(tag+'   '+str(p.stock[z.deck[i]][0]),offset+lab.x,lab.y+2,1.9)
             idx=z.model.zone==i
@@ -446,24 +500,28 @@ def plan(p,z):
             tang=np.eye(2)[axis]
             out=np.eye(2)[1-axis]*(-1 if name[0] in 'SW' else 1)
             mid=l.midpoint()+move
-            end=mid+out*17
-            r=abs(z.rx[i,case])
-            line('S-WALL-REAC',mid+out*3,end)
-            line('S-WALL-REAC',end-tang*3,end+tang*3)
-            mark(f'{name}   {r:.2f} kip',*(mid+out*21.5),size=2.2)
-            for s in [.25,.5,.75]:
+            r=float(z.rx[i,case])
+            action=mid+out*15.5
+            for a,b in plan_audit.arrow(action,axis,r,max(abs(z.rx[:,case]))):
+                line('S-WALL-REAC',a,b)
+            mark(f'{name}   {abs(r):.2f} kip',*(mid+out*(30 if axis else 21.5)),size=2.2)
+            for s in p.method.points:
                 u=z.stations[name,s][case]
-                pos=np.array(l.start)+move+tang*s*l.length
+                pos=np.array(l.start,dtype=float)+move
+                pos[axis]=min(l.start[axis],l.end[axis])+move[axis]+s*l.length
                 line('S-DIAP-SHEAR',pos,pos+out*(2+5.5*u/np.max(z.maxshear)))
                 mark(f'{u:.0f}',*(pos+out*9.5),size=1.8)
-        mark('ASD   /   0.6W     |     DECK PLF ARE LOCAL MAXIMA. EDGE TAGS SAMPLE THE QUARTER STATIONS.',
+        mark(f'ASD   /   {p.asd:g}W     |     DECK PLF ARE LOCAL MAXIMA. EDGE TAGS SAMPLE THE SPECIFIED STATIONS.',
              offset,-37,2.15,False)
+        mark('ARROWS FOLLOW DIAPHRAGM FORCE ON WALL. CROSS DENOTES ROUNDING TO ZERO. USE LABELS FOR VALUES.',
+             offset,-44,2.15,False)
     return drawing(d)
 
 
 def issue(rec,p,z,note=''):
+    p.source_rows=tuple(register(rec,p))
     return bundle({'lateral_schedule.xlsx':schedule(rec.raw('lateral_schedule_template'),tables(p,z)),
-        'constraint_register.xlsx':schedule(rec.raw('constraint_register_template'),{'Register':register(rec,p)}),
+        'constraint_register.xlsx':schedule(rec.raw('constraint_register_template'),{'Register':p.source_rows}),
         'design_basis.md':basis(p,z,note),'calculations.pdf':report(p,z),'diaphragm_plan.dxf':plan(p,z)})
 
 
@@ -471,6 +529,7 @@ def replay(archive,p):
     """Reconstruct discrete choices from the actual workbook. Also check drawing and PDF evidence."""
     pack=reopen(archive)
     if len(pack)!=5:raise ValueError('package boundary')
+    wall_criteria.compare_register(sheets(pack['constraint_register.xlsx'])['Register'],p.source_rows)
     rows=sheets(pack['lateral_schedule.xlsx'])
     decks={r[0]:i for i,r in enumerate(p.stock)}
     bars={r[0]:i for i,r in enumerate(p.plates)}
@@ -478,6 +537,15 @@ def replay(archive,p):
     b=np.array([bars[r[1]] for r in rows['ChordSchedule'][1:]])
     mesh=wind.model(p)
     z=wind.finish(p,mesh,wind.evaluate(p,mesh,a,b,True))
+    summary=pack['design_basis.md'].decode('utf-8')
+    if p.shop and p.shop.summary() not in summary:raise ValueError('elevation comparison')
+    if corner_work(p,z) not in summary:raise ValueError('nodal balance evidence')
+    if wall_criteria.station_note(p,z) not in summary:raise ValueError('station audit evidence')
+    if '## Local stress sensitivity' in summary:
+        grid=wind.extra_grid(p)
+        if grid is None:raise ValueError('missing fine solve')
+        z.field=wind.resolve_field(p,grid,z)
+        if peak_note(p,z.field) not in summary:raise ValueError('fine mesh evidence')
     for k,data in tables(p,z).items():
         if len(rows[k])!=len(data)+1:raise ValueError('missing rows in '+k)
         for x,y in zip(rows[k][1:],data):
@@ -487,7 +555,10 @@ def replay(archive,p):
                 if isinstance(i,str) or isinstance(j,str) or abs(i-j)>1e-5:
                     raise ValueError(f'export replay {k}: {i} vs {j}')
     if abs(sum(r[3] for r in rows['Cost'][1:])-z.cost)>.02:raise ValueError('cost total')
-    drawing=dxf(pack['diaphragm_plan.dxf']).modelspace()
-    if len(drawing.query('LWPOLYLINE[layer=="S-DIAP-ZONE"]'))!=len(a)*2:raise ValueError('drawing')
-    if not all('ASD' in page for page in pages(pack['calculations.pdf'])):raise ValueError('basis missing')
+    import wall_balance
+    z.closure=wall_balance.verify(p,z,rows['ShearWalls'][1:])
+    import plan_audit
+    plan_audit.wind(dxf(pack['diaphragm_plan.dxf']),p,z)
+    text=pages(pack['calculations.pdf'])
+    if not text or not all('ASD' in page for page in text):raise ValueError('basis missing')
     return z

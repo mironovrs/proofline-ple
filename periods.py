@@ -133,8 +133,30 @@ def optimize(groups,c,l,pumps,initial):
         count+=result[-1]-initial[-1]
     def rank(p):return sum(p[3].values()),max(row[1] for row in p[0].values())
     no_later=min((v for v in proposals if rank(v)[1]<=first),key=rank)
-    best=min(proposals,key=rank)
+    from reservations import improve,batches,excess
+    before=min(proposals,key=rank)
+    def screen(p):
+        return (round(excess(p[0],groups),6),*rank(p))
+    # A shorter passive wait can require an extra attended shift. Compare
+    # elapsed time at film concentration first, then bill the full plan.
+    def make(priced):
+        events,water,cost,stats=priced
+        cost.update(haul=before[3]['haul'],discharge=before[3]['discharge'])
+        return events,before[1],water,cost
+    moved=improve(before[0],before[1],pumps,l)
+    choices=[*proposals,make(moved)]
+    plans,attempts,changes=moved[-1]
+    fills=0
+    for candidate in (before,choices[-1]):
+        trial=batches(candidate[0],groups,candidate[1],pumps,l)
+        choices.append(make(trial))
+        fills+=trial[-1]
+        if moved[0] is before[0]:break
+    best=min(choices,key=screen)
+    count+=attempts+fills
     for k,g in groups.items():
         g['duty']=best[0][k,'PASSIVATE'][2]
-        g['comparisons']=[rank(x) for x in (initial,no_later,best)]
+        g['comparisons']=[rank(x) for x in (initial,no_later,before,best)]
+        g['wait_over']=[screen(x)[0] for x in (initial,no_later,before,best)]
+        g['translation']=plans,attempts,changes,fills
     return *best[:4],count

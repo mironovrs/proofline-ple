@@ -10,10 +10,14 @@ import numpy as np
 from shapely import Polygon,box,contains_xy
 from scipy.sparse.linalg import splu
 import coupled
+import beam_cuts
+import inertia
+import section_envelope
+import document_status
 import survey
 import recordset as rs
 from recordset import plain,numeric,number,lookup
-from membrane import Mesh,Line,consistent,rotation_force
+from membrane import Mesh,Line,consistent
 
 
 COLLECT=['^task.md$',r'^(?:ERC-|ERL-|RFI-|SDC-|BDS-|RPC_|GEO-202[0-9]|OBD-|T-202|DAP-|PR-|A-101_|'
@@ -51,8 +55,25 @@ def steel_area(section):
     raise ValueError('unknown member')
 
 
+def issue_index(rec):
+    """Resolve the transmittal and the separately issued drawings and code library."""
+    sheet=rec.one('^T-.*Transmittal')
+    index=document_status.transmittal(rec.text(sheet))
+    project=['OBD-CDDC-B','RFI-041','SDC-02','DAP-2','PR-07','GEO-2026-071','M-601',
+             'PCS-014','ERC-07','ERL-2026-08','PROC-114','CDDC-SV-2026-041']
+    included={k:'^'+re.escape(k)+'_' for k in project}
+    included.update({'BDS-2026-DT':'^BDS-','RPC-CAT-2026':'^RPC_'})
+    library={'29 CFR 1926.704':'^29_CFR_1926','UFC 3-301-01':'^UFC_3-301-01',
+             'FEMA P-2192-V1':'^FEMA_P-2192-V1','A-101':'^A-101_','S-201':'^S-201_',
+             'PC-101':'^PC-101_'}
+    local,chosen=document_status.select(rec,index,included,library)
+    chosen['T-2026-118']=sheet.name
+    return local,chosen
+
+
 def parse(rec):
     p=SimpleNamespace()
+    rec,p.issued=issue_index(rec)
     p.template=json.loads(rec.text('design_record'))
     p.spec=rec.text('SDC-0')
     p.dap=rec.text('DAP-2')
@@ -84,6 +105,10 @@ def parse(rec):
     p.site=lookup(r'is Site Class (\w+) from the measured',plain(p.spec))
     p.ie=numeric(r'is therefore I *e = ([\d.]+)',p.spec)
     p.hazard=rec.one(r'USGS_ASCE7-22_RiskCat'+p.risk+'_SiteClass'+p.site+'_')
+    p.issued[p.hazard.name]=p.hazard.name
+    if rec.matches('^CP_control'):
+        cp=rec.one('^CP_control')
+        p.issued[cp.name]=cp.name
     hazard=json.loads(rec.text(p.hazard))['response']['data']
     p.sds,p.sd1,p.sdc,p.s1=map(hazard.get,('sds','sd1','sdc','s1'))
     p.systems=systems(rec,p)
@@ -212,7 +237,11 @@ def state(p,erect=False):
         return zi
     m=g.m=Mesh(width,p.depth,p.step,owner)
     net=p.roof.intersection(box(0.,0.,width,p.depth))
-    if abs(m.area.sum()-net.area)>.001:raise ValueError('area aliasing')
+    # Keep the specified element selection for stiffness. Integrate the
+    # actual deck including slivers beside the stepped opening boundary.
+    from roof_load import Overlay
+    ends=np.array([v for ln in p.lines.values() for v in (ln.start,ln.end)]).reshape(-1,2).T
+    g.overlay=Overlay(m,net,list(p.zones.values()),ends)
     g.bar={}
     g.mapping=[]
     for i,(k,ln) in enumerate(p.lines.items()):
@@ -244,19 +273,35 @@ def state(p,erect=False):
     g.sec=csr_matrix(np.array(sections))
     g.keys=[(0,'erection'),(1,'erection')] if erect else [(i,j) for j in ('base','future') for i in (0,1)]
     g.mass=np.zeros((len(m.pts),len(g.keys)))
+    g.inertial=[]
+    g.loads=[]
+    if any(k not in (1,2) or not (0<=x<=p.width and 0<=y<=p.depth and w>0)
+           for _,x,y,w,k in p.mech):
+        raise ValueError('check equipment stage, location and weight')
     for j,(d,phase) in enumerate(g.keys):
-        mass=m.area*p.psf/1000
-        for name,x,y,w,k in p.mech:
-            if x>width or k==2 and phase!='future':continue
-            # Project a near-void seat to its closest valid node.
-            idx=np.argmin(((m.pts-[x,y])**2).sum(1))
-            if np.linalg.norm(m.pts[idx]-[x,y])>p.step:raise ValueError('equipment seat')
-            mass[idx]+=w
+        # Work on the actual point coordinates. A seat in an opening needs
+        # a support detail before its weight can be assigned to any cell.
+        plant=[(x,y,w) for name,x,y,w,k in p.mech
+               if x<=width and (k==1 or phase=='future')]
+        edges=[]
+        sources=[(net.area*p.psf/1000,net.centroid.x,net.centroid.y)]
+        sources.extend((w,x,y) for x,y,w in plant)
         for i,side in enumerate(g.sides):
             if side.axis==d or (erect and i==3):continue
-            ids,t=m.along(side)
-            mass[ids]+=consistent(t,0,side.length)*p.trib*p.panel/1000
-        g.mass[:,j]=mass
+            ids,_=m.along(side)
+            rate=p.trib*p.panel/1000
+            edges.append((ids,rate))
+            sources.append((side.length*rate,*((np.asarray(side.start)+side.end)/2)))
+        field=inertia.integrate(m,p.psf/1000,edges,plant,g.overlay)
+        # Compare with polygon moments, schedule rows and line midpoints.
+        total=math.fsum(item[0] for item in sources)
+        centre=[math.fsum(t[0]*t[axis] for t in sources)/total for axis in (1,2)]
+        if (abs(field.weight.sum()-total)>1.e-7 or
+                not np.allclose(field.centre,centre,rtol=0.,atol=1.e-6)):
+            raise ValueError('mass centroid differs from project geometry')
+        g.inertial.append(field)
+        g.loads.append((math.fsum(rate for ids,rate in edges),[(t[1-d],t[2]) for t in plant]))
+        g.mass[:,j]=field.weight
     if not erect and not np.allclose(g.mass[:,:2].sum(0),p.wpx):raise ValueError('weight path')
     g.columns=[(d,sign,phase) for d,phase in g.keys for sign in [1,-1]]
     g.unit=np.zeros((m.n,len(g.columns)))
@@ -264,7 +309,7 @@ def state(p,erect=False):
     for j,(d,sign,phase) in enumerate(g.columns):
         mass=g.mass[:,j//2]
         g.unit[d::2,j]=mass
-        g.couple[:,j]=rotation_force(m.pts,mass,sign*p.ecc*g.dims[1-d]*mass.sum()).ravel()
+        g.couple[:,j]=g.inertial[j//2].unit_couple*(sign*p.ecc*g.dims[1-d]*mass.sum())
     return g
 
 
@@ -316,7 +361,10 @@ def segment_matrix(p):
 
 
 def flexible(p,g,k,coeff):
-    """Net-width section beam with tributary, line and concentrated inertial forces."""
+    """Use both faces of each cut, plus intermediate point loads and zero-shear locations."""
+    if not hasattr(g,'beam_sections'):
+        g.beam_sections={}
+        g.beam_proofs={}
     n=len(g.columns)
     z=np.zeros((len(p.zones),n))
     t=np.zeros((len(p.lines),n))
@@ -328,28 +376,48 @@ def flexible(p,g,k,coeff):
         if col%2:continue
         x=m.pts[:,1-d]
         span=g.dims[1-d]
-        load=g.mass[:,col//2]*coeff
         tangent=2*d
-        # The partial roof has no return support on its eastern edge.
+        # The partial roof has no return support on its eastern edge. Its
+        # flexible idealisation is a cantilever with moment at the west root.
         overhang=g.erect and d==1
-        right=0. if overhang else np.dot(load,x)/span
-        left=load.sum()-right
+        strip=g.overlay.strips[1-d]
+        xsec=strip.stations
+        breadth=strip.breadth
+        if col not in g.beam_sections:
+            edge,points=g.loads[col//2]
+            fixed='left' if overhang else None
+            exact,check=strip.reductions(p.psf/1000,edge,points,fixed)
+            # An extension transfers an equivalent couple, so only the end
+            # resultants need match this second reduction on the FE mesh.
+            fe=beam_cuts.solve(np.arange(0.,span+.01,m.h),x,g.mass[:,col//2],fixed)
+            if not np.allclose([*fe.reactions,fe.moments[0]],[*check.reactions,check.moments[0]],
+                               rtol=1.e-9,atol=1.e-6):
+                raise ValueError('membrane and beam load resultants disagree')
+            # Geometry and unit loads are fixed throughout the section
+            # search. Prove the peak once before trying steel options.
+            if len(xsec)<=181 and len(points)<=160:
+                import beam_box
+                proof=beam_box.solve(dict(system='beam',fixed=fixed or 'simple',
+                    stations=xsec.tolist(),line=(breadth*p.psf/1000+edge).tolist(),
+                    points=[list(map(float,t)) for t in points]))
+                readings=proof['actions']
+                targets={'moment':max(exact.peak),'shear':max(exact.shear),
+                         'left':abs(exact.reactions[0]),'right':abs(exact.reactions[1])}
+                if not all(row['exact'] and math.isclose(row['absolute'],targets[key],abs_tol=1.e-6,rel_tol=1.e-10)
+                           for key,row in readings.items()):
+                    raise ValueError('check the section extrema between grid stations')
+                g.beam_proofs[col]=readings
+            g.beam_sections[col]=exact
+        cuts=g.beam_sections[col]
+        left,right=np.asarray(cuts.reactions)*coeff
         q[tangent:tangent+2,col]=[left,right]
         for j,F in enumerate([left,right]):
             v=wmat[tangent+j]*k
             if v.sum()>0:r[:,col]+=v*F/v.sum()
-        # Evaluate both faces of each mesh cut. M is continuous there.
-        xsec=np.arange(0.,span+.01,m.h)
-        lever=xsec[:,None]-x
-        moment=xsec*left-np.maximum(lever,0)@load
-        aft=left-(lever>=0)@load
-        fore=left-(lever>0)@load
-        v=np.maximum(abs(aft[:-1]),abs(fore[1:]))
-        mmax=np.maximum(abs(moment[:-1]),abs(moment[1:]))
-        strips=m.ij[:,1-d]
-        breadth=np.bincount(strips)*m.h
+        v=np.abs(cuts.shear)*coeff
+        mmax=np.asarray(cuts.peak)*coeff
         flow=v/breadth
-        np.maximum.at(z[:,col],m.zone,1000*flow[strips])
+        np.maximum.at(z[:,col],strip.zone,1000*flow[strip.index])
         for i,(key,ln) in enumerate(p.lines.items()):
             # Chords run in the beam direction. Opening returns see local section demands.
             if ln.axis==d or key not in g.bar or key.startswith('DR-'):continue
@@ -408,7 +476,89 @@ def stage(p,g,system,patterns,sections,walls):
                 own[i,j]=g.run[i]*p.panel*p.trib/1000*system.cs*(p.reduce if g.erect else 1)
     out['support']=out['segment']+own
     out['direct']=segment_matrix(p)@own
-    return SimpleNamespace(keys=g.columns,ax=Ax,out=out,models=datasets,error=max(semi.error,rigid.error))
+    signed=np.zeros((len(p.segments),n))
+    np.add.at(signed,m.index,rigid.restoring)
+    return SimpleNamespace(keys=g.columns,ax=Ax,out=out,models=datasets,error=max(semi.error,rigid.error),
+                           rigid_signed=signed)
+
+
+def rigid_check(p,a):
+    """Rebuild the limit reactions directly from wall coordinates and applied moments.
+
+    In rigid motion all seats on a given wall line move together in the
+    direction of its springs. Only their total stiffness enters each segment.
+    Never recover a sign from an envelope or silently set a detached support.
+    """
+    from rigid_limit import Plate
+    records=[]
+    for g,stage_result in zip(p.states,a.stages,strict=True):
+        on=[]
+        springs=[]
+        for i,s in enumerate(p.segments):
+            line=g.sides[list(p.run).index(s.wall)]
+            length=0. if g.erect and s.wall=='E' else max(0.,min(s.b,line.length)-s.a)
+            if not length:continue
+            k=a.walls[i].k*12*length/(s.b-s.a)
+            springs.append((line.axis,line.cross,k))
+            on.append(i)
+        p0=Plate(springs)
+        group='erection' if g.erect else 'complete'
+        coeff=a.system.cf*(p.reduce if g.erect else 1.)
+        cases=[]
+        for j,(d,sign,phase) in enumerate(stage_result.keys):
+            mass=g.mass[:,j//2]
+            weight=math.fsum(mass)
+            center=tuple(math.fsum(u*mass)/weight for u in g.m.pts.T)
+            F=coeff*weight
+            twist=sign*F*p.ecc*g.dims[1-d]*stage_result.ax[j]
+            force=[F if d==0 else 0.,F if d==1 else 0.,twist]
+            target=np.zeros(len(p.segments))
+            target[on]=p0.reaction(center,force)[0]
+            actual=stage_result.rigid_signed[:,j]
+            if not np.isfinite(actual).all() or not np.isfinite(target).all():
+                raise ValueError('nonfinite support reaction')
+            # The signed support totals are a static identity for any stiffness.
+            eq=np.asarray([sum(actual[i] for i,s in enumerate(p.segments)
+                         if g.sides[list(p.run).index(s.wall)].axis==k) for k in (0,1)])
+            if max(abs(eq-force[:2]))>1.e-5:raise ValueError('rigid support equilibrium')
+            cases.append(float(max(abs(target-actual))))
+        records.append((group,*p0.center,max(cases),len(cases)))
+    return records
+
+
+def corner_work(p,a):
+    """Rebuild the selected semi-rigid states after the optimizer has reused its mesh."""
+    import virtual_work
+    results=[]
+    walls=support(p,a.joints)
+    for g,prior in zip(p.states,a.stages,strict=True):
+        coeff=a.system.cf*(p.reduce if g.erect else 1.)
+        rhs=coeff*(g.unit+g.couple*prior.ax)
+        springs=[(j,d,w*walls[j].k,n) for j,d,w,n in g.seat]
+        m=g.m
+        axial=12*p.ea
+        shear=[12*p.stock[k][1] for k in a.pat]
+        bars=[p.steel*p.plates[a.sections[i]] for i in g.mapping]
+        m.prepare(axial,axial,g.bar,springs)
+        solved=m.solve(shear,bars,rhs,verify=True)
+        for field,v in recover(p,g,solved).items():
+            if not np.allclose(v,prior.models[2][field],rtol=1.e-8,atol=1.e-7):
+                raise ValueError('semi-rigid response changed during selection')
+        results.append(virtual_work.verify(m,solved,rhs,axial,axial,shear,bars,[s[2] for s in springs]))
+    return virtual_work.note(results)
+
+
+def limit_note(p,a):
+    rows=rigid_check(p,a)
+    return (corner_work(p,a)+'\n\nIndependent check on signed reactions before combining load cases. '
+            'At infinite in-plane stiffness, the two translations at the centre of rigidity are the '
+            'force components divided by their respective spring totals. Divide torque about this '
+            'centre by the sum of stiffness times squared lever arm to recover rotation. '
+            'Compare each spring group against the prescribed finite multiplier of 10^7. '
+            'The difference includes the remaining membrane flexibility.\n\n'
+            '|Stage|Centre X (ft)|Centre Y (ft)|Signed cases|Largest segment difference (kip)|\n'
+            '|---|---:|---:|---:|---:|\n'+
+            '\n'.join(f'|{name}|{x:.3f}|{y:.3f}|{n}|{r:.4e}|' for name,x,y,r,n in rows))
 
 
 def combine(p,final,temp):

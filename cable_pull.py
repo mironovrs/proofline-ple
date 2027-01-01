@@ -66,7 +66,7 @@ def rating(p,c,segments,wire,n):
             continue
         rho=ceiling(s.rho,p.rho_values)
         if s.tag in ('HDD','JB','JS','UE'):
-            if s.tag!='UE' and fraction<=.25:continue
+            if s.tag!='UE' and fraction<=p.site.omit_pct/100:continue
             val=p.ratings['Single_Conduit_in_Earth'][k,rho,ceiling(s.cover,p.depths),c.lf,20]
         elif s.tag=='DB':val=p.ratings['Direct_Burial'][k,rho,c.lf,30,20]
         else:
@@ -120,7 +120,7 @@ def pull_state(p,profile,w,start,end,head,tail):
     sections,turns,height,arc=profile
     events=[]
     a,b=start,end
-    if head:events.append((0,math.pi/2,3,*sections[0][2]))
+    if head:events.append((0,math.pi/2,p.site.vertical/12,*sections[0][2]))
     for x,y,pipe_data in sections:
         if x>=end or y<=start:continue
         prev=max(start,x)
@@ -129,13 +129,14 @@ def pull_state(p,profile,w,start,end,head,tail):
             events.extend([(z-prev,0,0,*pipe_data),(0,turn,arc,*pipe_data)])
             prev=z
         events.append((min(end,y)-prev,0,0,*pipe_data))
-    if tail:events.append((0,math.pi/2,3,*sections[-1][2]))
-    main=min((tension(p,events,w,backward)+(backward,) for backward in (False,True)),key=lambda z:z[0])
+    if tail:events.append((0,math.pi/2,p.site.vertical/12,*sections[-1][2]))
+    main=min(tension(p,events,w,backward)+(backward,) for backward in (False,True))
     load,side,backward=main
     bending=sum(x[1] for x in events)
     jam,fill=min(((event[3],event[4]) for event in events),key=lambda q:q[0])
     return SimpleNamespace(start=a,end=b,reverse=backward,length=b-a,tension=load,side=side,
-                           jam=jam,fill=fill,bending=bending)
+                           jam=jam,fill=fill,bending=bending,
+                           radius=min((event[2] for event in events if event[1]),default=math.inf))
 
 
 def pulls(p,c,path,segments,w,ids=('START','END'),pad_start=False,pad_end=False,spacing=15):
@@ -143,11 +144,12 @@ def pulls(p,c,path,segments,w,ids=('START','END'),pad_start=False,pad_end=False,
     s=stations(path)
     pts=list(path.coords)
     turns=[(s[j],angle(*pts[j-1:j+2])) for j in range(1,len(pts)-1)]
-    arc=(2 if segments[0].tag.startswith('TRAY') else 3) if c.building else 25
-    profile=([(q.a,q.b,pipe(p,q,w)) for q in segments],turns,7 if c.building else 8,arc)
+    arc=(p.site.tray if segments[0].tag.startswith('TRAY') else p.site.rigid)/12 if c.building else p.site.sweep
+    profile=([(q.a,q.b,pipe(p,q,w)) for q in segments],turns,p.site.rise if c.building else p.site.pit,arc)
     cap=cable_limit(p,w)
     def valid(q):
-        return q.side<=p.side and q.tension<=cap and (not c.building or q.bending<=math.radians(270.000001))
+        return (q.side<=p.side and q.tension<=cap and q.radius>=w.min_radius and
+                (not c.building or q.bending<=math.radians(p.site.turn_total+1.e-6)))
     span=path.length
     if (c.building or span<=(200 if pad_start or pad_end else 600)):
         q=pull_state(p,profile,w,0,span,True,True)
@@ -163,7 +165,7 @@ def pulls(p,c,path,segments,w,ids=('START','END'),pad_start=False,pad_end=False,
         if not c.building:
             if p.fuel.distance(x)<200 or p.pavement.distance(x)<50 or p.rail.distance(x)<10:continue
             if p.buffer.distance(x)<9 or p.rootzones.distance(x)<8 or p.build.distance(x)<9:continue
-            if any(axis.distance(x)<9.5 for axis,_,_ in p.utilities.values()):continue
+            if any(axis.distance(x)<p.site.along+4.5 for axis,_,_ in p.utilities.values()):continue
             if any(q.tag in ('JB','JS','HDD') and q.a-7<pos<q.b+7 for q in segments):continue
         all_stations.append(pos)
     all_stations.append(span)
@@ -187,7 +189,7 @@ def pulls(p,c,path,segments,w,ids=('START','END'),pad_start=False,pad_end=False,
     for i,station in enumerate(nodes,1):
         pt=path.interpolate(station)
         if c.building:protect,wet='none',False
-        else:soil,protect,wet,rho=terrain(p,LineString([pt.coords[0],(pt.x+.001,pt.y)]),8)
+        else:soil,protect,wet,rho=terrain(p,LineString([pt.coords[0],(pt.x+.001,pt.y)]),p.site.pit)
         structures.append(SimpleNamespace(name=f'{c.id}-{kind}{ids[0][:1]}{i}',kind=kind,
              x=pt.x,y=pt.y,protect=protect,wet=wet,guys=0,dead=False,height=None))
     names=[ids[0]]+[s.name for s in structures]+[ids[-1]]

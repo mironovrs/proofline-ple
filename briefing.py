@@ -53,10 +53,10 @@ async def draft(agent,purpose,context,limit=3900,keys=(),schema=None):
 
 
 async def furnace(agent,records,path):
-    import crossing
+    import crossing,file_versions
     chosen=crossing.names(records)
     for f in chosen.values():
-        records.files[f.path]=await agent.session.read_file(f.path)
+        records.files[f.path]=await file_versions.read(agent,f.path)
     sections,doc,data=await asyncio.to_thread(crossing.evaluate,records,chosen)
     m=Memo('Endurance and model error','Thermal transmission   /   Companion run')
     for f in chosen.values():m.cite(f.name)
@@ -69,6 +69,7 @@ async def furnace(agent,records,path):
     for k,t in doc.items():
         lines=t.splitlines()
         corpus.insert(chosen[k].name,[(k,'\n'.join(lines[i:i+10])) for i in range(0,len(lines),10)])
+    corpus=corpus.aligned(m.sources)
     questions=[
         ('Disposition','method test',
          'Report the signed result with both comparisons, bias and consequence for release of a validation claim. '
@@ -110,8 +111,8 @@ async def furnace(agent,records,path):
     if all(len(x)>10 and plain(x) in plain(doc[k]) and len(x.split())<=18 and
            re.search('confirmatory|wildfire|E119',x,re.I)
            for k,x in zip(('draft','scope'),phrases)):
-        revised.add('Scope check',f'Draft [R5] “{phrases[0]}”',
-                    f'Signed scope [R9] “{phrases[1]}”. Apply the signed schedule.')
+        revised.add('Scope check',f'Draft {m.cite(chosen["draft"].name)} “{phrases[0]}”',
+                    f'Signed scope {m.cite(chosen["scope"].name)} “{phrases[1]}”. Apply the signed schedule.')
     answers=[]
     for i,(label,names,q) in enumerate(questions):
         if i==1:revised.sections.append(sections[2])
@@ -124,6 +125,8 @@ async def furnace(agent,records,path):
         response=derived.get(label) or await paragraph(agent,'Interpret a signed furnace comparison for review.',
             context+'\nNumerical record with precedence over unissued amendments\n'+source+
             '\n'+derived['Disposition'],q)
+        if response and not evidence.register_citations(response,context+'\n'+source,revised.sources,corpus):
+            response=''
         answers.append(response)
         if response:revised.add(label,response)
     m=revised
@@ -261,8 +264,11 @@ async def compose(agent,idx,template,keywords,annex='',extra='',task_notes=''):
             checked[:4800]+'\n'+annex[:6500]+metadata+'\n'+idx.search(' '.join(fixes),limit=18600),
             6050,('title','sections'))
         checked_m=as_memo(revised,idx,rows)
+        from reportcheck import Register
+        screen=Register(backed+str(rows))
         if (checked_m and len(checked_m.sources)>=len(m.sources)*.65 and
-            len(checked_m.sections)>=len(m.sections)*.65 and (not template or revised.get('fields'))):
+            len(checked_m.sections)>=len(m.sections)*.65 and (not template or revised.get('fields'))
+            and screen.replacement(str(m.sections),str(checked_m.sections))):
             m,report=checked_m,revised
     return m,report
 
@@ -277,8 +283,13 @@ def other_outputs(text, path):
 
 async def office_job(agent):
     session=agent.session
-    ins=session.instruction
-    path=office.destination(ins,session.workdir)
+    from briefpaths import active
+    ins=active(session.instruction)
+    stated=getattr(getattr(agent,'bindings',None),'paths',[])
+    if len(stated)>1 or (stated and (not stated[0].lower().endswith('.docx')
+                        or re.search(r'template|blank|example',stated[0].split('/')[-1],re.I))):return
+    path=(stated[0] if stated and stated[0].lower().endswith('.docx')
+          else office.destination(ins,session.workdir))
     if not path or 'submission.zip' in ins:return
     if other_outputs(ins,path):
         agent.context_note='Multiple issue files appear in the request. Inventory all required outputs before drafting.'
@@ -447,6 +458,11 @@ async def annex_issue(agent,m,rec,idx,form,path):
     task=agent.session.instruction
     present=word(office.render(m))
     await deliver(agent,path,office.render(m))
+    attachments=[]
+    for f in rec.matches(r'(?:Fill_placement.*slab.*xlsx|Directive.*eml)'):
+        if f.path in rec.files and (re.search('slab',task,re.I) or f.name.endswith('.eml')):
+            attachments.append(m.cite(f.name)+' '+f.name+'\n'+rec.text(f)[:6000])
+    idx=idx.aligned(m.sources)
     important=list(m.sources)
     look=' '.join(important)+' '+task
     focus={k for k,n in idx.titles.items() if n in important}
@@ -454,10 +470,7 @@ async def annex_issue(agent,m,rec,idx,form,path):
     else:context=idx.search(look,18000)
     context+='\n'+idx.search(task+' directive responsibility notice hold items responsibilities project register',9000)
     # Scope-specific attachments often establish the material identity or an exception to the standard.
-    for f in rec.matches(r'(?:Fill_placement.*slab.*xlsx|Directive.*eml)'):
-        if f.path in rec.files and (re.search('slab',task,re.I) or f.name.endswith('.eml')):
-            context=f.name+'\n'+rec.text(f)[:6000]+'\n'+context
-            m.cite(f.name)
+    if attachments:context='\n'.join(attachments)+'\n'+context
     title=await draft(agent,
         'Prepare the header and disposition for a review memorandum. Return subject (item, project and scope), '
         'to, from, cc, date (use only explicit names and dates), decision (firm evidence-based disposition '
@@ -475,24 +488,30 @@ async def annex_issue(agent,m,rec,idx,form,path):
                          'Cc':directory[5]})
     m.meta=[(k,existing[k]) for k in dict.fromkeys(('Organization','To','From','Cc','Date',*existing)) if existing.get(k)]
     decision=m.decision or safe(title.get('decision'),850)
+    if not m.decision and (evidence.unsupported(decision,present+task+context) or
+        not evidence.register_citations(decision,present+context[:14500],m.sources,idx)):
+        decision=''
     m.decision=decision
     if decision and not decision.startswith(('{','[')):
         m.sections.insert(0,('Determination',[decision]))
     for label,material,question in m.review_questions:
         detail=await paragraph(agent,task,'Primary record\n'+material[:21000]+'\nAudit notes\n'+present[:11500],question,1450)
-        if detail and not evidence.unsupported(detail,material+present+task):
+        if (detail and not evidence.unsupported(detail,material+present+task) and
+            evidence.register_citations(detail,material[:21000]+present[:11500],m.sources,idx)):
             m.add(label,detail)
     more='' if m.review_questions or m.fixed_review else await paragraph(agent,task,present+'\n'+context[:32500],
         'Identify the most important gap between the project record and the required method, citing the '
         'controlling documents, revisions, actual material or equipment and any competing reference. State '
         'which evidence establishes identity and which evidence cannot be relied on. Do not repeat the arithmetic.')
-    if more and not evidence.unsupported(more,present+task+context):m.add('Record reconciliation',more)
+    if (more and not evidence.unsupported(more,present+task+context) and
+        evidence.register_citations(more,present+context[:32500],m.sources,idx)):m.add('Record reconciliation',more)
     action='' if m.review_questions or m.fixed_review else await paragraph(agent,task,present+'\n'+context[:27500],
         'Give the remaining scope-specific controls the responsible reviewer must see before release. '
         'Address dates, testing sufficiency and frequency using actual quantities where present. '
         'Name the responsible party and required evidence for each unresolved point. Write a concise register '
         'entry, with the appropriate status. Do not speculate about unrecorded actions.')
-    if action and not evidence.unsupported(action,present+task+context):m.add('Review record',action)
+    if (action and not evidence.unsupported(action,present+task+context) and
+        evidence.register_citations(action,present+context[:27500],m.sources,idx)):m.add('Review record',action)
     numbered=office.numbered(form) if form else None
     updates=await populate(agent,form,m,context) if not numbered else {}
     kept=form and (updates or numbered)
@@ -511,7 +530,9 @@ async def street_review(agent):
     import frontage
     base=agent.session.workdir
     if not base or base=='/':return
-    path=agent.path('output/Resubmittal_review.docx')
+    named=[p for p in agent.bindings.paths if p.lower().endswith('.docx')]
+    if len(named)>1 or len(named)!=len(agent.bindings.paths):return
+    path=named[0] if named else agent.path('output/Resubmittal_review.docx')
     rec=await Records.inventory(agent,base)
     if len(rec.matches('Resubmittal_Tracker'))>1:
         rec=Records([f for f in rec.items if '/filesystem/' in f.path])

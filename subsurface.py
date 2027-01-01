@@ -176,4 +176,12 @@ def inputs(rec):
             tag,wt,phi,coh,*es=data
             p.layers.append(Record(tag=tag,wt=number(wt),phi=number(phi),coh=number(coh),moduli=list(map(number,es))))
     if len(p.layers)!=3 or any(s.phi not in p.tz for s in p.layers):raise ValueError('bearing factor coverage')
+    # The method choice requires positive documentary support. The vertical
+    # service case is distinct from the separate wall stability combinations.
+    p.drained_model=bool(
+        re.search(r'drained values from consolidated.drained direct shear',p.report,re.I)
+        and re.search(r'exercise engineering judg(?:e)?ment',p.rfis.get('RFI-021',''),re.I)
+        and re.search(r'Table 5-3\s+Suitability of Terzaghi',p.manual,re.I)
+        and all(10<x.phi<46 for x in p.layers)
+        and all(abs(f['SERVICE_D_PLUS_L'][1])+abs(f['SERVICE_D_PLUS_L'][2])<1e-8 for f in forces.values()))
     return p

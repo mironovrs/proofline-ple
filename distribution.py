@@ -24,7 +24,7 @@ def evaluate(p,job,kind,path,segments,n,w,plans,clause,ok=True,acsr=None):
 def check(p,job,path,kind):
     """Bounded catalogue search, subject to material/thermal and then installation constraints."""
     for n in range(1,5):
-        for diameter in ([5] if job.building else [5,6]):
+        for diameter in ([5] if job.building else [d for d in (5,6) if d>=p.site.duct_min]):
             try:
                 segments=geometry(p,path,n,diameter,kind)
                 if not job.building:
@@ -45,9 +45,9 @@ def check(p,job,path,kind):
 
 
 def viable_pole(p,pt):
-    return (p.limit.covers(pt) and not p.no_air.intersects(pt) and p.build.distance(pt)>=25 and
-        p.pavement.distance(pt)>=6 and not p.rail.intersects(pt) and p.buffer.distance(pt)>1 and
-        p.rootzones.distance(pt)>2 and all(u.distance(pt)>6 for u,od,top in p.utilities.values()))
+    return (p.limit.covers(pt) and not p.no_air.intersects(pt) and p.build.distance(pt)>=p.site.pole_build and
+        p.pavement.distance(pt)>=p.site.pole_setback and not p.rail.intersects(pt) and p.buffer.distance(pt)>1 and
+        p.rootzones.distance(pt)>2 and all(u.distance(pt)>p.site.along+1 for u,od,top in p.utilities.values()))
 
 
 def angles(p,pt,other):
@@ -78,9 +78,9 @@ def pole_line(p,job,acsr,air,forced=False):
     for i,pt in enumerate(joints):
         riser=i in (0,intervals)
         poles.append(SimpleNamespace(name=f'{job.id}-P{i+1}',kind='RISER_POLE' if riser else 'POLE',
-               x=pt.x,y=pt.y,guys=int(riser),dead=riser,height=45,protect='none',wet=False))
+               x=pt.x,y=pt.y,guys=int(riser),dead=riser,height=p.site.pole,protect='none',wet=False))
     for j,(a,b) in enumerate(zip(joints,joints[1:])):
-        if LineString([a,b]).intersects(p.pavement):poles[j].height=poles[j+1].height=50
+        if LineString([a,b]).intersects(p.pavement):poles[j].height=poles[j+1].height=p.site.pole_road
     return poles
 
 
@@ -93,7 +93,7 @@ def bundle(p,job,acsr,r1,r2,a,b,prior,forced=False):
     if not forced:
         if not path.is_simple or air.length<east.length+west.length: return
         if p.build.intersects(air) or p.limit.covers(path) is False:return
-        if any(job.bus and o.bus and job.bus!=o.bus and min(east.distance(z),west.distance(z))<20.05
+        if any(job.bus and o.bus and job.bus!=o.bus and min(east.distance(z),west.distance(z))<p.site.separate+.05
                for o,z in prior):return
     poles=pole_line(p,job,acsr,air,forced)
     if not poles:return
@@ -101,6 +101,7 @@ def bundle(p,job,acsr,r1,r2,a,b,prior,forced=False):
                          spares=None,reinforce=False,soil=None,protect='none',wet=False,a=0,b=air.length)
     for n in range(1,4):
         for dia in (5,6):
+            if dia<p.site.duct_min:continue
             heads=geometry(p,east,n,dia)
             tails=geometry(p,west,n,dia)
             ss=heads+[span]+tails
@@ -154,7 +155,7 @@ def options(p,job,prior,tries=9):
     rows=[base]
     if job.building:
         exclusions={'EMT':'UFGS 26 20 00 3.1.6.7, MV requires rigid or intermediate metal conduit.',
-             'TRAY-EN':'IEDS 5.1, A-501 and E-101, discontinuous clear space for tray plus 12 in access.',
+             'TRAY-EN':f'IEDS 5.1, A-501 and E-101, discontinuous clear space for tray plus {p.site.tray_access:g} in access.',
              'TRAY-LD':'UFC 3-520-01 Table 3-1, exposed ladder fails the enclosure provision.'}
     else:
         exclusions={'UEDB':'IEDS 4.2, UFC 3-550-01 3-11.2.1, concrete encasement required.',

@@ -10,7 +10,8 @@ from lattice import Grid,Frame,Case,series
 
 COLLECT=[r'^task\.md$',r'^T-.*Transmittal',r'Roof.*\.ifc$',r'^EOR-.*Criteria_Roof',
          r'^LAT-.*Lateral',r'^SNOW-',r'.*Steel_Deck_Catalogue',r'^Joist_and_',r'^Deck_Stock',
-         r'^Cost_Plan',r'^OBD-.*docx',r'TEMPLATE\.xlsx$',r'.*Model_Note',r'^S-501']
+         r'^Cost_Plan',r'^OBD-.*docx',r'TEMPLATE\.xlsx$',r'.*Model_Note',r'^S-501',
+         r'^UFC_3-301-01',r'^29_CFR_1926']
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,7 @@ class Spec:
 
 
 def options(p):
+    import span_table
     cat=p.manual
     flat=plain(cat)
     limit=int(numeric(r'heavier than (\d+) gage',flat))
@@ -92,6 +94,8 @@ def options(p):
                              coef=coef,thickness=tref,reference=qref,weight=weight,bearing=end,
                              pull=pull,qs=qs,buckling=buckling,shear=shear,rigidity=rigidity,
                              bp=limit,rows=0,max_q=0.,max_g=0.)
+    p.tables.uniform=span_table.allowable(cat,p.dx)
+    p.tables.diaphragm=span_table.shear_tables(cat,p.dx)
     g=None
     counts=sorted(set(map(int,re.findall(r'ns=(\d+)',cat))))
     for ln in cat.splitlines():
@@ -105,6 +109,8 @@ def options(p):
         t,w,ix,sn=weight[g]
         if abs(pull[g]-cap*t)>1.01:raise ValueError('pull-over units')
         capacity=1000*fy/factor*sn/(p.dx**2*12/10)
+        if g not in p.tables.diaphragm or abs(p.tables.uniform[g]-capacity)>.501:
+            raise ValueError('bending units or table span')
         flex=delta*(12*p.dx)**4/(12*modulus*ix)
         for ns,q,k in zip(counts,row[2::2],row[3::2],strict=True):
             if p.dx*12/(ns+1)>p.spacing:continue
@@ -128,17 +134,10 @@ def qfloat(v):
 
 def read(rec):
     transmittal=rec.text(r'^T-.*Transmittal')
-    issued=transmittal.split('2 Superseded')[0]
-    def latest(pattern):
-        q=rec.matches(pattern)
-        if len(q)==1:return q[0]
-        for f in q:
-            identifier=f.name.split('_')[0]
-            rev=lookup(re.escape(identifier)+r'[^\n]*?Rev\s+(\w+)\b',issued)
-            if re.search('Rev'+rev+r'\.',f.name,re.I):return f
-        raise ValueError('no active revision')
-    criteria=latest('^EOR-.*Criteria_Roof')
-    current=rec.one(r'Roof.*\.ifc$')
+    import deck_sources as sources
+    index=sources.current_revisions(transmittal)
+    criteria=sources.released(rec,index,'^EOR-.*Criteria_Roof')
+    current=sources.released(rec,index,r'Roof.*\.ifc$')
     if current.name not in rec.text('.*Model_Note'):raise ValueError('IFC note does not identify this model')
     p=SimpleNamespace()
     p.eor=criteria.name.split('_')[0]
@@ -153,10 +152,6 @@ def read(rec):
     p.owner=rec.one('^OBD-.*docx').name.split('_')[0]
     p.transmittal=rec.one(r'^T-.*Transmittal').name.split('_')[0]
     p.pricelist=lookup(r'(CP-[A-Za-z0-9-]+)',rec.one('^Cost_Plan').name)
-    p.issued=[]
-    for code,rev in re.findall(r'(?m)^(\S+) .+? Rev (\w+) ',issued):
-        if code in {p.eor,p.lat,p.study,current.name.split('_')[0],p.pricelist}:
-            p.issued.append((code,rev))
     flat=plain(raw)
     def val(pattern):return numeric(pattern,flat)
     def lat(pattern):return numeric(pattern,report)
@@ -236,6 +231,8 @@ def read(rec):
     p.grid=Grid(p.width,p.depth,p.dx,p.dy,axial,edge,frames)
     p.lead={int(r[0]):int(r[3]) for r in rec.book('^Deck_Stock')['Availability'] if str(r[0]).isdigit()}
     p.delivery=numeric(r'within (\d+) weeks of release',rec.text('^OBD-.*docx'))
+    sources.join(rec,p,index)
+    sources.standards(rec,p)
     prices=rec.book('^Cost_Plan')
     p.rates={}
     for row in prices['Rates']:
@@ -345,8 +342,10 @@ def envelope(p,stiffness,policy='cut'):
         count=len(p.cases[case])
         subset=responses[i:i+count]
         record={k:max(r[k] for r in subset) for k in ('displacement','travel','chord','collector','stability','residual','imbalance')}
-        peak=max(subset,key=lambda j:j['displacement'])
-        record['class']='FLEXIBLE' if peak['displacement']>p.flextest*peak['storey'] else 'SEMI-RIGID'
+        # Compare each distorted shape with the support movement under that
+        # same load. The largest displacement need not give the largest ratio.
+        flexible=any(r['displacement']>p.flextest*r['storey'] for r in subset)
+        record['class']='FLEXIBLE' if flexible else 'SEMI-RIGID'
         record['q']=np.repeat(np.maximum.reduce([r['q'] for r in subset]),p.stack,axis=0)
         record['case']=case
         record['axis']='XY'[p.cases[case][0].axis]
@@ -408,7 +407,7 @@ def collector_strips(p,indices):
                 if a.end>=b.start:continue
                 for factor in [1,2,.6,1.5]:
                     x,y=(p.x,p.y) if d==0 else (p.y,p.x)
-                    width=p.dx if d==0 else p.module
+                    width=p.module if d==0 else p.dx
                     dist=abs(y+width/2-wall)
                     stripe=(x>=a.end)&(x<b.start)&(dist<p.dy*factor)&p.active
                     if pixel[stripe].sum()>0:yield stripe
@@ -431,23 +430,29 @@ def rank_design(limits,cost):
 def optimise(p,budget=180,prune=.01):
     """Local load envelopes, physically directed strips and cost-driven rectangle exchange."""
     from tiling import sections,runs,largest
+    import zoning
+    import stock_cover
     feasible=np.array([local_ratio(p,c)<=1+1e-10 for c in p.choices])
     feasible[:,~p.active]=False
     ids=np.flatnonzero(feasible[:,p.active].all(axis=1))
-    if not len(ids):raise ValueError('no stock option covers the full set of local checks')
+    if not np.array_equal(feasible.any(axis=0),p.active):raise ValueError('no local stock option for a cell')
+    if any(not (0<=v<math.inf) for v in p.setups.values()):raise ValueError('setup costs')
     trials=[]
-    seen=set()
+    seen={}
     best=None
-    def check(field,stage):
+    def check(field,stage,proposal=None):
         nonlocal best
-        if len(trials)>=budget or field.tobytes() in seen:return
-        seen.add(field.tobytes())
+        if len(trials)>=budget:return
+        signature=field.tobytes()
+        if signature in seen and proposal is None:return
         if len(np.unique(field[p.active]))>min(p.maxzones,p.maxpatterns*p.maxgages):return
         rect=min(runs(field),runs(field,True),key=len)
+        if proposal is not None and len(proposal)<len(rect):rect=proposal
         if len(rect)>p.maxrec+3:return
         if len(rect)>p.maxrec:rect=sections(field)
         cost=pricing(p,field,rect)
-        if not math.isfinite(cost):return
+        if not math.isfinite(cost) or cost>=seen.get(signature,math.inf):return
+        seen[signature]=cost
         if best and not best[0][0] and stage=='patch' and cost>best[1]*(1+prune):return
         rows,limits=robust(p,field)
         key=rank_design(limits,cost)
@@ -457,7 +462,18 @@ def optimise(p,budget=180,prune=.01):
     ids=sorted(ids,key=lambda i:-p.choices[i].G)
     for i in ids:
         check(np.where(p.active,i,-1),'uniform')
+        if len(trials)>=budget:break
+    if len(trials)<budget:
+        field,rect=stock_cover.material_first(feasible,[v.rate for v in p.choices])
+        check(field,'material first',rect)
+        stock=stock_cover.cover(p,feasible)
+        if stock is not None:check(stock[0],'shared setups',stock[1])
+    if len(trials)<budget:
+        for field,rect in zoning.propose(p,feasible,min(16,max(3,budget//9))):
+            check(field,'partition',rect)
+            if len(trials)>=budget:break
     for i in ids:
+        if len(trials)>=budget:break
         full=np.where(p.active,i,-1)
         for region in collector_strips(p,full):
             valid=np.flatnonzero(feasible[:,region].all(axis=1))
@@ -489,7 +505,10 @@ def optimise(p,budget=180,prune=.01):
     _,_,field,rect,rows,limits=best
     rect=min(rect,sections(field),key=len)
     direct=pricing(p,field,rect)
+    packing=zoning.packing(feasible)
     lower=(np.where(feasible,np.array([c.rate for c in p.choices])[:,None,None],np.inf)
-           .min(axis=0)[p.active].sum()*p.dx*p.module+sum(p.setups.values()))
+           .min(axis=0)[p.active].sum()*p.dx*p.module+sum(p.setups[k] for k in ('Gage','Pattern','Zone'))
+           +len(packing)*p.setups['Rectangle'])
+    if lower>direct+1.e-6 or len(packing)>len(rect):raise ValueError('inconsistent rectangle lower bound')
     return dict(indices=field,rect=rect,rows=rows,limits=limits,cost=round(direct,2),
-                bound=round(float(lower),2),trials=trials)
+                bound=round(float(lower),2),packing=packing,trials=trials)

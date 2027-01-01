@@ -75,6 +75,31 @@ def registry(rows):
     return by_id
 
 
+def original_table(label,header,rows,saved):
+    """Audit the stored header and every requested row, including duplicate clauses.
+
+    An identifier may appear in several legitimately different requirements.
+    Comparing a dict indexed by document and clause would lose such entries.
+    """
+    stream=iter(saved)
+    if not header or tuple(next(stream,()))!=tuple(header):
+        raise ValueError('reopened header differs on '+label)
+    if any(type(h)!=str or not h.strip() for h in header) or len(set(header))!=len(header):
+        raise ValueError('blank or duplicate register heading')
+    count=0
+    for i,planned in enumerate(rows,2):
+        actual=next(stream,())
+        if len(planned)!=len(header) or len(actual)!=len(header):
+            raise ValueError('reopened row missing or ragged on '+label+' '+str(i))
+        for field,x,y in zip(header,planned,actual):
+            if not same_cell(x,y):
+                raise ValueError(f'changed register cell on {label}, row {i}, {field}')
+        count+=1
+    if not count or any(any(c is not None for c in r) for r in stream):
+        raise ValueError('empty register or extra rows on '+label)
+    return count
+
+
 def cable_reference(project,planned):
     # Source circuit records are independent of the schedule writer. The
     # register is the planned set, not a proof of complete clause selection.

@@ -231,7 +231,7 @@ class Frame:
         return dict(shoring=sh,reshore=reshore,scaffold=scaffold,bracing=bracing,crane=self.crane(r,z)),stability,capacity-value
 
     def register(self):
-        from citations import inventory
+        from temporary_rules import inventory
         return inventory(self,self.rows.get('standards',{}))
 
     def solve(self,trials=96,seed=13,review='',plan=None):

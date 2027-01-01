@@ -137,6 +137,44 @@ class Index:
         try:return self.insert(title or f.name,blocks(f.name,raw))
         except Exception as e:self.errors.append((f.name,type(e).__name__))
 
+    def aligned(self,issued):
+        """A search result and a memo must share one identifier namespace.
+
+        A different order of ingestion, a missing OCR page or an extra
+        attachment must never silently change an existing citation. Unknown
+        titles receive new tags. Duplicate names need path disambiguation.
+        """
+        if (len(set(issued.values()))!=len(issued) or
+                any(not re.fullmatch('R[1-9][0-9]*',k) for k in issued.values())):
+            raise ValueError('invalid record dictionary')
+        counts=Counter(self.titles.values())
+        used=set(issued.values())
+        next_id=1
+        out=Index()
+        mapping={}
+        for key,title in self.titles.items():
+            if counts[title]>1:
+                out.errors.append((title,'Ambiguous title'))
+                continue
+            tag=issued.get(title)
+            if not tag:
+                while 'R'+str(next_id) in used:next_id+=1
+                tag='R'+str(next_id)
+                used.add(tag)
+            out.titles[tag]=title
+            mapping[key]=tag
+        for p in self.items:
+            if p.ref not in mapping:continue
+            tag=mapping[p.ref]
+            if out.titles[tag]!=p.title:raise ValueError('source index mismatch')
+            # The bracketed keys on passage headers belong to this session.
+            # Preserve text from earlier documents as literal observations only.
+            body=re.sub(r'\[(R[1-9][0-9]*)\]',r'(embedded \1)',p.data)
+            out.items.append(Passage(tag,p.title,p.location,body,p.pos))
+        out.errors.extend(self.errors)
+        out.bytes=self.bytes
+        return out
+
     def search(self,question,limit=28000,refs=None,diverse=True):
         candidates=[p for p in self.items if not refs or p.ref in refs]
         if not candidates or limit<=0:return ''
@@ -179,7 +217,8 @@ async def collect(agent,records,prompt,selected=(),max_docs=55,max_bytes=62_000_
             pictures+=1
             if pictures>7:continue
         try:
-            raw=await agent.session.read_file(f.path)
+            import file_versions
+            raw=await file_versions.read(agent,f.path)
             if len(raw)!=f.size:raise ValueError('incomplete')
             idx.bytes+=len(raw)
             records.files[f.path]=raw
@@ -193,6 +232,23 @@ def codes(text):
     return set(re.findall(r'\[(R[0-9]+)\]',text))
 
 
+def register_citations(text,shown,issued,idx):
+    """Allow citations only to labels supplied in the review packet."""
+    tags=codes(text)
+    if tags-codes(shown):return False
+    names={k:v for v,k in issued.items()}
+    if len(issued)!=len(names):return False
+    pending={}
+    for k in tags:
+        title=idx.titles.get(k,names.get(k))
+        if not title or names.get(k,title)!=title or issued.get(title,k)!=k:return False
+        pending[title]=k
+    if len(pending)!=len(tags):return False
+    for title,k in sorted(pending.items(),key=lambda item:int(item[1][1:])):
+        issued[title]=k
+    return True
+
+
 def numbers(text):
     return {float(x.replace(',','')) for x in
             re.findall(r'(?<![\d.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?',text)
@@ -201,5 +257,7 @@ def numbers(text):
 
 def unsupported(text,evidence):
     """Review candidates, not a proof of factual entailment. Ignore common list indices."""
+    from reportcheck import Register
     vals=numbers(text)-numbers(evidence)
-    return sorted(v for v in vals if v>10 or v%1)[:60]
+    typed=Register(evidence).compare(text)[1]
+    return (sorted(typed)+sorted(v for v in vals if v>10 or v%1))[:60]

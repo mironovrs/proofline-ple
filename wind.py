@@ -5,7 +5,10 @@ import csv
 import math
 import re
 import collections
+import copy
 import numpy as np
+import refinement
+import wall_criteria
 from shapely import contains_xy,Polygon
 import recordset as rs
 from recordset import plain,numeric,number,lookup
@@ -35,7 +38,7 @@ class Pier:
     name:str
 
 
-def legs(panel,height,min_width,ec,ratio):
+def legs(panel,height,min_width,ec,ratio,shear=1.2):
     """Split at ALL horizontal opening intervals. Do not retain narrow strips as hidden springs."""
     holes=sorted(panel.holes)
     left=panel.a
@@ -47,7 +50,7 @@ def legs(panel,height,min_width,ec,ratio):
             h=12*height
             area=L*panel.thickness
             I=area*L**2/12
-            k=1/(h**3/(3*ec*I)+1.2*h/(ratio*ec*area))
+            k=1/(h**3/(3*ec*I)+shear*h/(ratio*ec*area))
             yield Pier(panel,left,start,k,panel.name+'-'+str(i+1))
         left=max(left,end)
 
@@ -134,7 +137,7 @@ def geometry(rec,p):
     p.ec=numeric(r'Ec = ([\d.]+) ksi',p.spec)
     p.ratio=numeric(r'G = ([\d.]+) Ec',p.spec)
     p.concrete=numeric(r'unit weight ([\d.]+) pcf',p.spec)
-    p.piers=[x for w in panels.values() for x in legs(w,p.h,p.minleg,p.ec,p.ratio)]
+    p.piers=[x for w in panels.values() for x in legs(w,p.h,p.minleg,p.ec,p.ratio,p.method.shear)]
     m=rs.dxf(rec.raw('S-201_.*dxf')).modelspace()
     plan=list(m.query('LWPOLYLINE[layer=="S-DECK-ZONE"]'))
     polygons=[Polygon(e.get_points('xy')) for e in plan]
@@ -184,6 +187,13 @@ def geometry(rec,p):
     p.nchecks=len(errors)
     p.geometry_error=max(map(abs,errors))
     if p.geometry_error>1.e-5:raise ValueError('IFC sweeps and declared panel geometry disagree')
+    p.shop=None
+    if rec.matches('^PC-S02.*dxf'):
+        import panel_comparison
+        def verify_legs(w):
+            strips=list(legs(w,p.h,p.minleg,p.ec,p.ratio,p.method.shear))
+            return sum(q.b-q.a for q in strips),sum(q.k for q in strips)
+        p.shop=panel_comparison.read(rs.dxf(rec.raw('^PC-S02.*dxf')),p.trans,panels,holes,verify_legs)
     for k,l in p.lines.items():
         if abs(sum(w.length for w in panels.values() if w.side==k)-l.length)>1.e-5:raise ValueError('incomplete facade')
         stations=sorted((w.a,w.b) for w in panels.values() if w.side==k)
@@ -222,9 +232,17 @@ def wind(rec,p):
     p.cases={id:(int(az),float(e or 0)) for id,az,e in re.findall(
         r'(?m)^([A-Z]\d+) (\d+) deg .+?(?:full pressure -|torsional ([+-][\d.]+) B)\s*$',p.spec)}
     if not p.cases:raise ValueError('no wind cases')
-    cp={(r['patch_id'],int(r['azimuth_deg'])):float(r['cp']) for r in csv.DictReader(rec.text('Cp.by.azimuth').splitlines())}
+    cp={}
+    for r in csv.DictReader(rec.text('Cp.by.azimuth').splitlines(),strict=True):
+        key=r['patch_id'],int(r['azimuth_deg'])
+        if key in cp or not math.isfinite(float(r['cp'])):raise ValueError('ambiguous pressure coefficient')
+        cp[key]=float(r['cp'])
+    p.coef=cp
     bands=[(k,float(a),float(b)) for k,a,b in re.findall(r'(B\d+) = ([\d.]+) to ([\d.]+) ft',plain(p.wind))]
-    if bands[-1][-1]!=p.h or bands[0][1]!=0:raise ValueError('wind patch datum')
+    if (not bands or bands[-1][-1]!=p.h or bands[0][1]!=0 or
+        any(b<=a for k,a,b in bands) or len({k for k,a,b in bands})!=len(bands)
+        or any(x[2]!=y[1] for x,y in zip(bands,bands[1:]))):
+        raise ValueError('wind patch datum')
     p.pressure={}
     p.roof={}
     p.extra={}
@@ -249,13 +267,14 @@ def wind(rec,p):
 def read(rec):
     p=SimpleNamespace(spec=rec.text('^EOR-.*criteria'),scan=rec.text('^SR-.*Scan'),
         conn=rec.text('KRS-CN'),owner=rec.text('Owners.Basis'),trans=rec.text('T-.*Transmittal'))
+    p.method=wall_criteria.method(p.spec)
     p.bench=reference(p.spec)
     p.level={s:float(x) for s,x in re.findall(r'(L\d) H = ([\d.]+) ft',plain(p.spec))}
     p.steel=numeric('Es = ([0-9,]+) ksi',p.spec)
     geometry(rec,p)
     wind(rec,p)
     p.maxtravel=numeric(r'must not exceed ([\d.]+) in',p.spec)
-    p.maxpier=12*p.h/numeric(r'Pier drift must not exceed h / (\d+)',p.spec)
+    p.maxpier=12*p.h/p.method.drift
     p.types=int(numeric(r'not more than (\d+) distinct roof deck',p.owner))
     p.cap=numeric(r'capped at \$([\d,]+)',p.owner)
     p.weld=numeric(r'embed develops .{1,68}? of ([\d.]+) kips',p.conn)
@@ -293,6 +312,7 @@ def read(rec):
     p.rod=np.array([row[1] for row in p.plates])
     p.allow=np.array([min(row[-1],row[-2]) for row in p.plates])
     p.ratebar=np.array([row[2] for row in p.plates])*p.barprice
+    wall_criteria.bind(p,rec.text('KRS-CH'))
     return p
 
 
@@ -331,7 +351,7 @@ def model(p,level='L2',segmented=False,variable=True):
     m.force=P
     m.panel_id=np.array([list(p.panels).index(w.panel.name) for w in p.piers])
     m.side_id=np.array([list(p.lines).index(w.panel.side) for w in p.piers])
-    m.stations={(k,s):m.station(l,s) for k,l in p.lines.items() for s in [.25,.5,.75]}
+    m.stations={(k,s):m.station(l,s) for k,l in p.lines.items() for s in p.method.points}
     m.level=level
     return m
 
@@ -352,7 +372,7 @@ def evaluate(p,m,deck,rods,verify=False):
     w=list(p.panels.values())
     length=np.array([v.length for v in w])
     z.own=np.array([v.thickness/12*v.top*v.length*p.concrete/1000 for v in w])
-    z.embeds=np.maximum.reduce([np.ceil(z.peak/p.weld),np.ceil(length/p.embed_spacing),np.full(len(w),2)]).astype(int)
+    z.embeds=np.maximum.reduce([np.ceil(z.peak/p.weld),np.ceil(length/p.embed_spacing),np.full(len(w),p.minimum)]).astype(int)
     z.unbalanced=np.maximum(z.peak*p.h-p.anchor_factor*z.own*length*.5,0.)
     z.tied=(z.unbalanced>1.e-7).astype(int)
     z.lines=np.max(z.bars,axis=1)
@@ -363,7 +383,7 @@ def evaluate(p,m,deck,rods,verify=False):
               'Base shear':max(z.peak/(length*p.base)),'Tie-down':max(z.unbalanced/(length*p.tie)),
               'Relative travel':np.max(z.drift)/p.maxtravel,'Pier drift':max(z.pierdrift)/p.maxpier,
               'Deck variety':len(set(deck))/p.types,'Cost cap':z.cost/p.cap}
-    z.key=abs(z.rx[list(p.lines).index('W'),0])
+    z.key=abs(z.rx[list(p.lines).index(p.method.line),list(p.cases).index(p.method.case)])
     z.stations={k:abs(z.stress[i])*1000 for k,i in m.stations.items()}
     return z
 
@@ -379,7 +399,7 @@ def load_basis(p,m):
     return A
 
 
-def load_box(p,m,cp):
+def load_box(p,m,cp,folds=None):
     """Uniform line averaging collapses independent wall patch boxes exactly to one box per line."""
     if not math.isfinite(cp) or cp<0:raise ValueError('coefficient bound')
     A=load_basis(p,m)
@@ -404,7 +424,9 @@ def load_box(p,m,cp):
             coeff=A[axis::2,:n].sum(0)
             f=coeff@amounts[:,i]
             if abs(f)<=abs(coeff)@half[:,i]:
-                raise ValueError('pressure range crosses a torsion sign change')
+                if folds is None:raise ValueError('pressure range crosses a torsion sign change')
+                folds[i]=(e*B,f,coeff*half[:,i])
+                continue
             changes[i,n]=e*B*np.sign(f)*coeff*half[:,i]
     return A,centre,changes
 
@@ -421,11 +443,19 @@ def relative(m,u):
 def pressure_bounds(p,m,z):
     """Exact scalar support functions. Never combine unrelated maxima into a fictitious load case."""
     cp=numeric(r'repeatability of the reported means is \+/- ([\d.]+) in Cp',p.wind)
-    A,t,D=load_box(p,m,cp)
+    import folded_load
+    folds={}
+    A,t,D=load_box(p,m,cp,folds)
     unit=m.solve(z.stiffness*12,p.rod[z.rods]*p.steel,A,verify=True)
     if not np.allclose(unit.u@t,z.u,rtol=1.e-8,atol=1.e-9):raise ValueError('unit loads')
+    def limit(h,i):
+        scale,f,n=folds[i]
+        return folded_load.extreme(h[:-1]@t[:-1,i],h@D[i],h[-1]*scale,f,n)
     def envelope(H):
-        return np.abs(H@t)+np.sum(abs(H@D),axis=-1).T
+        result=np.abs(H@t)+np.sum(abs(H@D),axis=-1).T
+        for i in folds:
+            result[:,i]=[limit(h,i)[0] for h in H]
+        return result
     edges=np.zeros((len(p.panels),A.shape[1]))
     np.add.at(edges,m.panel_id,unit.restoring)
     panel=envelope(edges)
@@ -433,7 +463,12 @@ def pressure_bounds(p,m,z):
     row,col=np.unravel_index(np.argmax(panel/widths[:,None]),panel.shape)
     sign=np.sign(edges[row]@t[:,col]) or 1.
     corner=sign*np.sign(edges[row]@D[col])
-    rhs=A@(t[:,col]+D[col]@corner)
+    if col in folds:corner=np.asarray(limit(edges[row],col)[1])
+    actions=t[:,col]+D[col]@corner
+    if col in folds:
+        scale,f,n=folds[col]
+        actions[-1]=scale*abs(f+n@corner)
+    rhs=A@actions
     check=m.solve(z.stiffness*12,p.rod[z.rods]*p.steel,rhs,verify=True)
     observed=abs(check.restoring[m.panel_id==row].sum())
     if not math.isclose(observed,panel[row,col],rel_tol=1.e-8,abs_tol=1.e-7):raise ValueError('corner replay')
@@ -445,6 +480,7 @@ def pressure_bounds(p,m,z):
              'Relative travel':np.max(envelope(relative(m,unit.u)))/p.maxtravel,
              'Pier drift':np.max(12*envelope(unit.u[m.sd]))/p.maxpier}
     return SimpleNamespace(cp=cp,ratios=ratings,row=int(row),case=int(col),
+             changes_direction=sorted(folds),
              predicted=float(panel[row,col]),observed=float(observed),vertex=corner,
              embeds=np.ceil(need/p.weld).astype(int),tied=(lift>1.e-7).astype(int))
 
@@ -466,7 +502,7 @@ def influence(p,m,z):
     return row,col,dg,da
 
 
-def search(p,budget=320):
+def search(p,budget=320,refine=True):
     """Use an adjoint to seed coordinated moves. Every accepted move gets a fresh full solve."""
     m=model(p)
     n=len(p.zones)
@@ -569,7 +605,9 @@ def search(p,budget=320):
         _,xx,yy=min(shortlist,key=lambda r:r[0])
         best=evaluate(p,m,xx,yy,True)
     p.trace=stats
-    return finish(p,m,best)
+    selected=finish(p,m,best)
+    if not refine:return selected
+    return refine_order(p,m,selected,min(6,budget//30))
 
 
 def finish(p,m,best):
@@ -583,13 +621,109 @@ def finish(p,m,best):
     best.cost=float(best.prices.sum())
     best.ratios['Cost cap']=best.cost/p.cap
     levels={}
+    best.mesh_ratios={}
     for level in p.level:
         grid=m if level==m.level else model(p,level)
         z=best if level==m.level else evaluate(p,grid,best.deck,best.rods,True)
         levels[level]=(level,grid.h,len(grid.zone),float(np.max(abs(z.stress))*1000),float(z.key))
+        best.mesh_ratios[level]=dict(z.ratios)
     gap=abs(levels['L2'][-1]-levels['L3'][-1])/levels['L3'][-1]
-    best.ratios['Mesh convergence']=gap/.05
+    best.ratios['Mesh convergence']=100*gap/p.method.change
     best.levels=levels
     best.gap=gap
     best.model=m
     return best
+
+
+def extra_grid(p):
+    """Keep the original reporting levels and the diagnostic mesh separate."""
+    step=min(p.level.values())/2
+    nx,ny=round(p.width/step),round(p.depth/step)
+    if nx*ny>36000 or max(nx,ny)>1500:return None
+    other=copy.copy(p)
+    other.level={'audit':step}
+    return model(other,'audit')
+
+
+def resolve_field(p,grid,z):
+    # This check measures shear only. The finer grid may not correspond to
+    # a real bearing area. Never use an average in place of a local limit.
+    result=grid.solve(z.stiffness*12,p.rod[z.rods]*p.steel,grid.force,verify=True)
+    return refinement.measure(grid,result.stress,p.strength[z.deck],z.model.h)
+
+
+def refine_order(p,m,selected,limit):
+    """Seek a fully checked remedy for a local stress spike, or retain and flag it."""
+    try:
+        grid=extra_grid(p)
+        if grid is None:return selected
+        shear=selected.stiffness*12
+        axial=p.rod[selected.rods]*p.steel
+        state=grid.solve(shear,axial,grid.force,verify=True)
+        strengths=p.strength[selected.deck]
+        trigger=refinement.measure(grid,state.stress,strengths,m.h)
+    except (ValueError,RuntimeError,ArithmeticError):
+        selected.audit_error='Auxiliary mesh could not be reconciled.'
+        return selected
+    remaining=p.cap-selected.prices[1]
+    def clears(z):
+        return all(0<=v<=1 for ratios in (z.ratios,z.alt,z.box.ratios,z.mesh_ratios['L3'])
+                   for v in ratios.values())
+    force=not clears(selected)
+    trials=refinement.alternatives(selected.deck,trigger.demand,p.area,p.rate,p.g,p.strength,
+                                  p.types,remaining)
+    def check(x):
+        first=evaluate(p,m,x,selected.rods,True)
+        if not all(0<=v<=1 for v in first.ratios.values()):return None
+        z=finish(p,m,first)
+        return z if clears(z) else None
+    def solve(z):
+        return resolve_field(p,grid,z)
+    answer,detail,screened,tried=refinement.choose(selected,trigger,trials,check,solve,limit,force=force)
+    slope=None
+    if limit>=3 and (trigger.raw>1 or force):
+        try:
+            slope,_=refinement.influence(grid,state,shear,axial,strengths)
+            extra=refinement.catalogue(selected.deck,trigger.demand,p.area,p.rate,p.g,
+                    p.strength,p.types,remaining,slope,avoid=trials[:screened],limit=24)
+            answer,detail,s,t=refinement.choose(selected,trigger,extra,check,solve,
+                                    limit//2,previous=(answer,detail),force=force)
+            screened+=s
+            tried+=t
+            if answer is selected and s<len(extra):
+                # Spend a further small reserve only if no order has cleared
+                # the regular checks and the auxiliary stress test together.
+                answer,detail,s,t=refinement.choose(selected,trigger,extra[s:],check,solve,
+                                        limit//2,force=force)
+                screened+=s
+                tried+=t
+        except (ValueError,RuntimeError,ArithmeticError):
+            answer.adjoint_warning='No additional verified solution from the coupled search.'
+    if limit>=3 and detail.raw<=1 and detail.fixed<=1 and clears(answer):
+        fixed=float(answer.prices[1]+p.weldprice*sum(
+            max(p.minimum,math.ceil(v.length/p.embed_spacing)) for v in p.panels.values()))
+        def lower(x):return fixed+float(p.area@p.rate[x])
+        floor=fixed+float(np.sum(p.area)*np.min(p.rate))
+        before=answer.cost
+        if floor<before-1.e-7 and min(p.tieprice,p.weldprice)>=0:
+            try:
+                # Reuse the initial tangent only for that same material order.
+                if answer is not selected:
+                    shear=answer.stiffness*12
+                    strengths=p.strength[answer.deck]
+                    state=grid.solve(shear,axial,grid.force,verify=True)
+                    slope=None
+                if slope is None:
+                    slope,_=refinement.influence(grid,state,shear,axial,strengths)
+                options=refinement.savings(answer.deck,detail.demand,p.area,p.rate,p.g,
+                                           p.strength,p.types,before-fixed,slope,16)
+                answer,detail,s,t=refinement.trim(answer,detail,options,lower,check,solve,limit//2)
+                answer.repricing=(before,floor,s,t)
+                screened+=s
+                tried+=t
+            except (ValueError,RuntimeError,ArithmeticError):
+                answer.adjoint_warning='No additional verified solution from cost reduction.'
+    answer.field=detail
+    answer.additional_checks=clears(answer)
+    answer.refined=(trigger,selected.cost,screened,tried)
+    return answer

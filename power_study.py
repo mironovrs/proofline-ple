@@ -1,12 +1,11 @@
 """Power design studies driven by IFC axes, conductor tables and current utility data."""
 from collections import defaultdict
-from dataclasses import dataclass
-from functools import lru_cache
+from dataclasses import dataclass,replace
 import math
 import re
 from types import SimpleNamespace
-import numpy as np
 from recordset import plain,numeric,number,lookup
+from path_design import levels,select
 
 
 def active_revision(rec,key):
@@ -91,12 +90,42 @@ def parse(rec):
         if len(sizes)!=1 or max(lengths)-min(lengths)>.1:raise ValueError('unequal parallel raceways')
         life=p.life in (parent,dest)
         alt=parent.startswith('GEN-')
-        if parent in p.lines:life|=p.lines[parent].emergency
         mat=lookup('(EMT|RMC|PVC)',material)
+        if key in p.lines:raise ValueError('repeated feeder')
         p.lines[key]=Path(key,parent,dest,int(v),float(current),mat,round(max(lengths),5),
                           len(runs),sizes.pop(),life,alt)
     if not p.lines or len(set(c.dest for c in p.lines.values() if not c.alternate))<2:raise ValueError('topology')
+    topology(p)
     return p
+
+
+def topology(p):
+    """Resolve both independent sources by destination before inheriting duty."""
+    primary={c.dest:k for k,c in p.lines.items() if not c.alternate}
+    if len(primary)!=sum(not c.alternate for c in p.lines.values()):
+        raise ValueError('more than one normal feed')
+    p.parents={}
+    p.backup={}
+    for k,c in p.lines.items():
+        if c.alternate:
+            if c.dest not in primary or primary[c.dest] in p.backup or c.parent in primary:
+                raise ValueError('unresolved independent standby feed')
+            p.backup[primary[c.dest]]=k
+        elif c.parent=='utility transformer secondary':
+            p.parents[k]=None
+        elif c.parent in primary:
+            p.parents[k]=primary[c.parent]
+        else:raise ValueError('unresolved source')
+    p.order=levels(p.parents)
+    for k in p.order:
+        line=p.lines[k]
+        emergency=(p.life in (line.parent,line.dest) or
+                   (p.parents[k] is not None and p.lines[p.parents[k]].emergency))
+        p.lines[k]=replace(line,emergency=emergency)
+        if k in p.backup:
+            alt=p.lines[p.backup[k]]
+            if alt.volts!=line.volts:raise ValueError('transfer voltage mismatch')
+            p.lines[alt.name]=replace(alt,emergency=emergency)
 
 
 def check_feeder(p,c,s,n,race):
@@ -114,6 +143,7 @@ def check_feeder(p,c,s,n,race):
 
 def design_feeders(p):
     p.feed={}
+    catalog={}
     for k,c in p.lines.items():
         choices=[]
         for race in sorted(size for size in p.races[c.material] if size>=c.race):
@@ -125,7 +155,15 @@ def design_feeders(p):
                     choices.append(r)
             if choices:break
         if not choices:raise ValueError('no eligible feeder for '+k)
-        b=min(choices,key=lambda r:(r['sets']*p.copper[r['size']].area,r['sets'],r['vd_pct']))
+        catalog[k]=sorted(choices,key=lambda r:(r['sets'],r['size']))
+    # Keep the smallest admissible race for each run. Minimize the sum of
+    # installed conductor envelope area times length, not copper mass or price.
+    metrics={k:[(r['vd_pct'],r['sets']*r['route_length_ft']*
+                 (4*p.copper[r['size']].area+p.copper[r['egc_size']].area)) for r in rows]
+             for k,rows in catalog.items()}
+    chosen=select(p.parents,p.backup,metrics,p.combined)
+    for k,c in p.lines.items():
+        b=catalog[k][chosen[k]]
         p.feed[k]=b
         if b['raceway_in']!=c.race:
             p.findings.append((p.rec.one(r'\.ifc$').name,'Feeder '+k+' / IFC cable carrier',
@@ -149,11 +187,13 @@ def design_feeders(p):
         c=p.lines[k]
         if alternate:
             c=next((x for x in p.lines.values() if x.alternate and x.dest==c.dest),c)
-        return p.feed[c.name]['vd_pct']+upstream(c.parent,alternate)
+        return p.feed[c.name]['vd_pct']+upstream(p.parents.get(c.name),alternate)
     for k,r in p.feed.items():
         r['normal_chain_pct']=None if p.lines[k].alternate else upstream(k)
         r['max_chain_pct']=max(upstream(k),upstream(k,True))
         r['total_headroom_pct']=p.combined-r['max_chain_pct']
+        r['branch_budget_pct']=max(0.,min(r['total_headroom_pct'],p.ordinary))
+        r['remaining_scope']='Allow for unmodeled downstream branch circuits before release'
     return p.feed
 
 
@@ -181,26 +221,27 @@ def faults(p):
     for block in p.one.split('FEEDER ')[1:]:
         f=re.match(r'([\w-]+):',block)
         amps=re.search(r'MOTOR LOADS.*?TOTAL FLA ([\d.]+) A',block)
-        if f and amps:
+        if f and amps and f[1] in p.parents and p.lines[f[1]].volts==480:
             k=f[1]
-            while k in p.lines:
+            while k in p.parents and p.lines[k].volts==480:
                 motors[k]+=factor*float(amps[1])/1000
-                k=p.lines[k].parent
+                k=p.parents[k]
     buses=[]
-    for k,c in p.lines.items():
-        if c.alternate:continue
+    for k in p.order:
+        c=p.lines[k]
         feeder=p.feed[k]
         wire=p.copper[feeder['size']]
         path=complex(wire.r,wire.x)*c.length/(1000*feeder['sets'])
         # Store impedance divided by V^2. The resulting 1/VA quantity simply adds
         # through all ideal turns ratios, including nonstandard secondary voltages.
-        upstream[k]=upstream.get(c.parent,initial)+dry.get(c.parent,0)+path/c.volts**2
+        source=initial if p.parents[k] is None else upstream[p.parents[k]]
+        upstream[k]=source+dry.get(c.parent,0)+path/c.volts**2
         if c.dest in dry:continue
         zz=upstream[k]*c.volts**2
         fault=c.volts/(math.sqrt(3)*abs(zz))/1e3
         total=fault+motors[k]
         rating=next(x for x in standard[c.volts] if x>=max(total,floors[c.volts]))
-        buses.append(dict(bus=k,voltage_v=c.volts,available_fault_ka=total,specified_rating_ka=rating,
+        buses.append(dict(bus=c.dest,voltage_v=c.volts,available_fault_ka=total,specified_rating_ka=rating,
                           source_ka=fault,motors_ka=motors[k],r_ohm=zz.real,x_ohm=zz.imag))
     p.fault=buses
     p.findings.append((p.rec.one('^SCB-').name,'Table 2, preliminary results',
@@ -220,39 +261,22 @@ def steps(p):
     p.gen_kva=numeric(r'Rating, standby [\d.]+ kW / ([\d.]+) kVA',gen)
     p.gen_pf=numeric(r'Rated power factor ([\d.]+)',gen)
     p.xd=numeric(r'saturated\) ([\d.]+) per unit',gen)
-    tc=numeric(r'recovery, seconds\) = ([\d.]+)',gsb)
-    slope=numeric(r'\+ ([\d.]+) x dip',gsb)
+    p.tc=numeric(r'recovery, seconds\) = ([\d.]+)',gsb)
+    p.slope=numeric(r'\+ ([\d.]+) x dip',gsb)
     loads=p.rec.book('M-601')['Generator transfer loads'][1:]
-    tags=[q[0] for q in loads]
-    base=sum(1<<j for j,q in enumerate(loads) if q[2]==p.life)
-    end=(1<<len(tags))-1
-    if not base or len(tags)>15:raise ValueError('load set')
-    @lru_cache(None)
-    def summed(mask,col):
-        return sum(float(row[col]) for j,row in enumerate(loads) if mask>>j&1)
-    if summed(end,4)*p.gen_pf>p.gen_kw+1e-6:raise ValueError('standby overload')
-    @lru_cache(None)
-    def plan(mask):
-        if mask==end:return ()
-        before=summed(mask,4)
-        free=end^mask
-        add=free if mask else base
-        best=None
-        while add:
-            block=summed(add,5)
-            dip=100*p.xd*block/(p.gen_kva+p.xd*(block+before))
-            recovery=tc+slope*dip
-            if dip<=p.dip and recovery<=p.recovery:
-                rest=plan(mask|add)
-                if rest is not None:
-                    candidate=((add,block,before,dip,recovery),)+rest
-                    score=lambda path:(len(path),max(s[3] for s in path),sum(s[3]**2 for s in path))
-                    if best is None or score(candidate)<score(best):best=candidate
-            add=(add-1)&free if mask else 0
-        return best
+    demand={q[0]:(q[4],q[5]) for q in loads}
+    first={q[0] for q in loads if q[2]==p.life}
+    if not first or len(demand)!=len(loads):
+        raise ValueError('missing priority or duplicate tag')
+    from pickup import plan,number
+    machine=number(p.gen_kva)/number(p.xd)
+    maximum=number(p.gen_kw)/number(p.gen_pf)
+    schedule=plan(demand,first,source=machine,kva=maximum,dip=p.dip,
+                  intercept=p.tc,slope=p.slope,seconds=p.recovery)
     p.steps=[]
-    for step,(mask,x,before,dip,t) in enumerate(plan(0),1):
-        ids=[tag for j,tag in enumerate(tags) if mask>>j&1]
-        p.steps.append(dict(step=step,loads=', '.join(ids),step_kva_start=x,voltage_dip_pct=dip,recovery_s=t,
-                            prior_running_kva=before,total_running_kw=p.gen_pf*(before+summed(mask,4))))
+    for step,(ids,x,before,dip,t) in enumerate(schedule,1):
+        after=before+sum(number(demand[k][0]) for k in ids)
+        p.steps.append(dict(step=step,loads=', '.join(ids),step_kva_start=float(x),
+                            voltage_dip_pct=float(dip),recovery_s=float(t),
+                            prior_running_kva=float(before),total_running_kw=float(number(p.gen_pf)*after)))
     return p.steps

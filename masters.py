@@ -7,6 +7,7 @@ from lxml import etree
 from recordset import plain,word,sheets
 from issue import bundle,reopen
 from cable_issue import workbook
+import spec_outline
 
 
 def xml_text(node):
@@ -84,7 +85,7 @@ def suitable(p,raw,title='',is_item=False):
     return True
 
 
-def section_text(p,node,title=''):
+def section_text(p,node,title='',lead_in=False):
     raw=plain(xml_text(node))
     if not raw or any(n in raw.lower() for n in ('; g,', 'government approval is required for submittals')):return ''
     if '[' in raw and re.search(r'\b(?:volts?|amperes|months|kilowatts?|kW|kVA|Hz|percent|hours|degrees|years|'
@@ -92,7 +93,7 @@ def section_text(p,node,title=''):
         return ''
     text=imperial(edit_choices(raw))
     if not suitable(p,text,title) or len(text)<12:return ''
-    if text.endswith((':','as follows.','including.','listed below.')):return ''
+    if spec_outline.prompt(text) and not lead_in:return ''
     text=re.sub(r'\s+([,.;])',r'\1',text)
     if SECTION.search(text):
         for number in SECTION.findall(text):
@@ -144,14 +145,18 @@ def outline_node(p,key,node,context,level=1):
     if title=='REFERENCES':return []
     if title=='SUBMITTALS':return [('article',title,submittals(p,key,node))]
     content=[]
-    for n in node:
+    for pos,n in enumerate(node):
         if n.tag=='TXT':
-            body=section_text(p,n,context+' '+title)
+            follows=next((x for x in node[pos+1:] if x.tag not in ('BRK','NTE')),None)
+            lead=follows is not None and follows.tag=='OLG'
+            body=section_text(p,n,context+' '+title,lead_in=lead)
             if body and body.lower()!='not used.':content.append(('text',body))
         elif n.tag=='OLG':
-            items=[section_text(p,e,title) for e in n.findall('OLI')]
-            for j,text in enumerate(s for s in items if s):
-                content.append(('item',f'{chr(97+j)}. '+text if j<26 else f'{j+1}. '+text))
+            items=[(int(e.get('LEVEL','1')),section_text(p,e,title,lead_in=True)) for e in n.findall('OLI')]
+            kept=spec_outline.edited_list(items)
+            if not kept and content and content[-1][0]=='text' and spec_outline.prompt(content[-1][1]):
+                content.pop()
+            content.extend(kept)
         elif n.tag=='SPT':
             content.extend(outline_node(p,key,n,context+' '+title,level+1))
         elif n.tag=='TAI' and 'ARMY' in n.get('OPT','').split(','):
@@ -162,11 +167,11 @@ def outline_node(p,key,node,context,level=1):
 def paragraphs(nodes,prefix):
     out=[]
     j=0
-    for node in nodes:
+    for node in spec_outline.limited(nodes):
         if node[0]=='article':
             j+=1
             no=prefix+f'.{j}'
-            name=node[1].upper() if len(no.split('.'))==2 else node[1].title()
+            name=node[1].upper() if len(no.split('.'))==2 else spec_outline.heading(node[1])
             out.append(('heading' if no.count('.')==1 else 'lower',no+' '+name))
             out.extend(paragraphs(node[2],no))
         else:out.append(node)
@@ -184,7 +189,7 @@ def references(source,body):
         for rid,desc in zip(ref.findall('RID'),ref.findall('RTL')):
             code=plain(xml_text(rid))
             label=plain(xml_text(desc))
-            if code and code not in used and code in body and not BAD.search(label):
+            if code and code not in used and spec_outline.referenced(code,body) and not BAD.search(label):
                 group.append(('item',code+'    '+label))
                 used.add(code)
         if group:rows.extend([('sub',plain(xml_text(org))),*group])
@@ -219,6 +224,7 @@ def articles(p,section):
         result.append(('part',f'PART {i}   {name}'))
         result.extend(paragraphs(part,str(i)) or [('text','Not used.')])
     result.append(('end','-- End of Section --'))
+    spec_outline.check(result)
     return result
 
 
@@ -245,6 +251,9 @@ def document(rows):
         if kind in ('number','title','date','part','heading','lower','sub'):fmt.keep_with_next=True
         if kind in ('part','heading','lower'):fmt.space_before=Pt(7)
         if kind=='item':fmt.left_indent=Inches(.33)
+        if kind.startswith('list'):
+            fmt.left_indent=Inches(.28*int(kind[4:])+.12)
+            fmt.first_line_indent=Inches(-.28)
         run=para.add_run(text)
         if kind in ('part','title','number'):run.bold=True
     footer=sec.footer.paragraphs[0]
@@ -309,6 +318,7 @@ def replay(raw,p):
     for k,title,_ in sections:
         actual=word(z['specs/'+k+'.docx'])
         if actual.splitlines()!=[s for _,s in p.documents[k]]:raise ValueError('paragraph changes')
+        spec_outline.check(p.documents[k])
         if (not actual.startswith('SECTION '+k+'\n'+title) or not actual.endswith('-- End of Section --')
              or any(marker in actual for marker in ('[',']','___')) or
              not all('PART '+str(j)+'   ' in actual for j in (1,2,3))):
@@ -316,13 +326,32 @@ def replay(raw,p):
         words+=len(actual.split())
     def get(tab):return [dict(zip(book[tab][0],r)) for r in book[tab][1:]]
     feed=get('Feeders')
-    if set(x['feeder'] for x in feed)!=set(p.lines):raise ValueError('missing feeder')
+    if len(feed)!=len(p.lines) or set(x['feeder'] for x in feed)!=set(p.lines):raise ValueError('missing feeder')
+    by_id={x['feeder']:x for x in feed}
+    def trace(key):
+        chain=[]
+        while key is not None:
+            chain.append(key)
+            key=p.parents.get(key)
+        normal=sum(by_id[k]['vd_pct'] for k in chain)
+        worst=normal
+        for i,k in enumerate(chain):
+            if k in p.backup:
+                alternate=by_id[p.backup[k]]['vd_pct']+sum(by_id[tag]['vd_pct'] for tag in chain[:i])
+                worst=max(worst,alternate)
+        return normal,worst
     for r in feed:
         k=r['feeder']
         calc=power_study.check_feeder(p,p.lines[k],r['size'],int(r['sets']),r['raceway_in'])
         if max(abs(r[f]-calc[f]) for f in ('vd_pct','fill_pct','route_length_ft'))>1.e-5:raise ValueError('feeder replay')
-        if (r['vd_pct']>r['limit_pct'] or r['fill_pct']>p.fill or r['allowable_ampacity_a']<r['design_a']
-            or r['total_headroom_pct']<0):raise ValueError('electrical violation')
+        normal,worst=trace(k)
+        if (r['vd_pct']>calc['limit_pct']+1e-10 or calc['fill_pct']>p.fill or
+            calc['allowable_ampacity_a']<calc['design_a'] or
+            not 1<=r['sets']<=p.lines[k].ducts or int(r['sets'])!=r['sets'] or
+            worst>p.combined+1e-10 or abs(r['max_chain_pct']-worst)>1e-6 or
+            abs(r['total_headroom_pct']+worst-p.combined)>1e-6 or
+            (not p.lines[k].alternate and abs(normal-r['normal_chain_pct'])>1e-6)):
+            raise ValueError('electrical violation')
     for r in get('ShortCircuit'):
         z=math.hypot(r['r_ohm'],r['x_ohm'])
         amps=r['voltage_v']/(math.sqrt(3)*1000*z)+r['motors_ka']
@@ -338,17 +367,23 @@ def replay(raw,p):
     loads={x[0]:x for x in p.rec.book('M-601')['Generator transfer loads'][1:]}
     seen=set()
     running=0
-    for row in get('StepLoad'):
+    for step,row in enumerate(get('StepLoad'),1):
         tags=row['loads'].split(', ')
-        if seen.intersection(tags) or (row['step']!=1 and any(loads[k][2]==p.life for k in tags)):
+        if (row['step']!=step or len(set(tags))!=len(tags) or seen.intersection(tags) or
+                (step!=1 and any(loads[k][2]==p.life for k in tags))):
             raise ValueError('transfer policy')
         start=sum(float(loads[t][5]) for t in tags)
         dip=100*start/(p.gen_kva/p.xd+start+running)
-        if abs(row['voltage_dip_pct']-dip)>1.e-5 or dip>p.dip or row['recovery_s']>p.recovery:
+        if (abs(row['prior_running_kva']-running)>1.e-6 or
+            abs(row['step_kva_start']-start)>1.e-6 or
+            abs(row['recovery_s']-p.tc-p.slope*dip)>1.e-6 or
+            abs(row['voltage_dip_pct']-dip)>1.e-5 or dip>p.dip+1e-10 or row['recovery_s']>p.recovery+1e-10):
             raise ValueError('load acceptance')
         running+=sum(float(loads[t][4]) for t in tags)
+        if abs(row['total_running_kw']-p.gen_pf*running)>1.e-6:
+            raise ValueError('steady power mismatch')
         seen.update(tags)
-    if seen!=set(loads) or running*p.gen_pf>p.gen_kw:raise ValueError('generator')
+    if seen!=set(loads) or running*p.gen_pf>p.gen_kw+1e-9:raise ValueError('generator')
     return dict(sections=len(sections),words=words,feeders=len(feed),lighting_w_ft2=float(lpd),
                 items=len(book['Register'])-1,findings=len(p.findings),transfers=len(get('StepLoad')))
 
@@ -361,6 +396,7 @@ def review_targets(p):
         locked={t for v in p.rules[key].values() for t in v}
         for j,(kind,s) in enumerate(rows):
             if (kind=='text' and s not in locked and 45<len(s)<670 and not SECTION.search(s)
+                and not spec_outline.prompt(s) and not re.search(r'\b[A-Z]{2,}\s*-?\s*\d',s)
                 and re.search(r'where|when|may|unless|optional|if |existing|owner|government.furnished|'
                               r'central|remote|motor|digital|lamp|fixture|controller|new equipment',s,re.I)
                 and j>0 and (rows[j-1][0]=='text' or rows[j+1][0]=='text')):

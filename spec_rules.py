@@ -103,6 +103,23 @@ def directives(p):
     record('UFC 3-501-01','3-2.7.1','Feeder, branch, total voltage drop',
            f'{p.ordinary:g}%, {p.ordinary:g}%, {p.combined:g}% total',distribution)
     record(local,'4.7','Maximum emergency feeder voltage drop',p.emergency,distribution)
+    record(local,'4.7','Total path limit including downstream branch, percent',p.combined,distribution)
+    for k,item in p.feed.items():
+        record('FDB-01 Rev 1','Table 1','Design current in A for '+k,item['design_a'],distribution)
+        record('FDB-01 Rev 1','3','Remaining path drop after '+k+' in percent',
+               round(item['total_headroom_pct'],6),distribution)
+    record('SCB-01 Rev 1','3','Interrupting rating basis','Next listed rating subject to code floor',[distribution,msb])
+    record('SCB-01 Rev 1','4','Motor contribution factor at 480 V',
+           numeric(r'Add (\d+) times the full-load',p.sc),study)
+    standard=plain(p.rec.text('^UFS_1-300'))
+    if not ('UFS 1-300-02' in p.scope and 'sixth level' in standard and
+            'two untitled text paragraphs' in standard and 'four levels' in standard):
+        raise ValueError('check section format authority before applying list rules')
+    for ref,term,value in [('2-3.3','Maximum subpart depth',6),('2-3.4','Upper-case articles','title case below articles'),
+                          ('2-3.5','Maximum untitled paragraphs',2),('2-3.7','Project measurement system','inch-pound'),
+                          ('2-3.8','Reconcile publications','cited references'),('A-2','Ordered listing levels',4)]:
+        if ref not in standard:raise ValueError('check format clause '+ref)
+        record('UFS 1-300-02',ref,term,value,sections)
     record(local,'4.6','Maximum raceway area fill in percent',p.fill,distribution)
     record(utility,'Service transformer','Use current service transformer, kVA',transformer,[study,msb])
     record(utility,'Utility availability','Primary short-circuit MVA',source,[study,msb])
@@ -234,7 +251,9 @@ def machines(p,own,ies,gen,transfer,lights,msb,distribution,insert,record,local)
     record(owner,'5.5','Fuel capacity at full load, hours',fuel,gen)
     record('GEN-1','Standby rating','Standby output in kW',p.gen_kw,gen)
     record('GEN-1','Subtransient reactance','Saturated Xd" per unit',p.xd,gen)
-    record('GSB-01 Rev 1','5','First step emergency loads',p.steps[0]['loads'],gen)
+    record('GSB-01 Rev 1','5','All emergency loads required at first pickup',
+           ', '.join(q[0] for q in p.rec.book('M-601')['Generator transfer loads'][1:] if q[2]==p.life),gen)
+    record('GSB-01 Rev 1','6','Minimum stages at specified dip and recovery limits',len(p.steps),gen)
     for k,v in [('Transient dip, percent',p.dip),('Recovery, seconds',p.recovery),
                 ('Recovery band, percent',band),('Frequency deviation, percent',freq)]:
         record(local,'10.7',k,v,gen)

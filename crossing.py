@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from recordset import plain,lookup,numeric,number,scan
 from office import Grid
+import endurance
 
 
 @dataclass(frozen=True)
@@ -37,14 +38,7 @@ def crossing(time,signal,limit):
 
 
 def comparison(sim,observed,components,percent):
-    if not (observed>0 and sim>=0 and 0<percent<100 and components and
-            all(math.isfinite(x) and x>=0 for x in [sim,observed,*components])):
-        raise ValueError('check comparison inputs')
-    error=sim-observed
-    tol=percent*observed/100
-    u=math.hypot(*components)
-    return dict(S=sim,D=observed,E=error,tolerance=tol,u=u,percent=100*error/observed,
-                maximum=observed+tol,resolved=abs(error)>u,inside=abs(error)<=tol)
+    return endurance.thermal_limits(sim,observed,components,percent)
 
 
 def trace(text):
@@ -75,7 +69,11 @@ def evaluate(rec,records):
     txt={k:rec.text(v) for k,v in records.items() if k!='geometry'}
     img=Image.open(io.BytesIO(rec.raw(records['geometry'])))
     if img.width*img.height>28_000_000:raise ValueError('large drawing')
-    txt['geometry']=scan(img.convert('RGB'),6)[0]
+    drawing=img.convert('RGB')
+    views=[scan(drawing,6)[0]]
+    try:views.append(scan(drawing,11)[0])
+    except Exception:pass
+    txt['geometry']='\n'.join(views)
     time,avg,peak=trace(txt['run'])
     test=plain(txt['test'])
     amb=numeric(r'initial ambient \(.{1,100}?\): ([\d.]+) degC',test)
@@ -95,13 +93,19 @@ def evaluate(rec,records):
     components=[float(x) for x in re.findall(r'±\s*([\d.]+) min',sec4)[:3]]
     if len(components)!=3:raise ValueError('missing a component')
     pct=numeric(r'acceptance criterion is .{1,25}?([\d.]+)% of D',method)
-    sim=math.floor(crs.time+.5)
+    exact_point=endurance.exact_minutes(time,peak,amb+bb)
+    exact_mean=endurance.exact_minutes(time,avg,amb+aa)
+    if max(abs(float(exact_point)-crs.time),abs(float(exact_mean)-crm.time))>1.e-7:
+        raise ValueError('independent endpoint discrepancy')
+    clock=endurance.reporting(exact_point,exact_mean,tb,ta)
+    sim=clock['point']
     comp=comparison(sim,d,components,pct)
-    actual=comparison(crs.time,d,components,pct)
-    rev=list(csv.DictReader(s for s in txt['revision'].splitlines() if not s.startswith('#')))
-    row=next(r for r in rev if 'single_point' in r['metric'])
-    if float(row['as_tested_min'])!=d:raise ValueError('report and transmittal conflict')
-    amended=float(row['revised_min'])
+    actual=comparison(exact_point,d,components,pct)
+    comp['clock']=clock
+    comp['rounding_change']=any(comp[k]!=actual[k] for k in ('inside','resolved'))
+    shift,radius=endurance.align([exact_point,exact_mean],[tb,ta])
+    amended_point,amended_mean,alternative=endurance.amendment(txt['revision'],tb,ta)
+    amended=float(alternative)
     cert=plain(txt['cert'])
     next_rung=numeric(r'requires ([\d.]+) min of demonstrated',cert)
     issued=numeric(r'for a [\d.]+-hour fire-resistance rating \(([\d.]+) min',cert)
@@ -117,29 +121,37 @@ def evaluate(rec,records):
           lookup(r'drawing-side identifier ([\w-]+)',draft)]
     if not all(tag in draft for tag in tags):raise ValueError('geometry join')
     rows=[]
-    for label,v in zip(['Leaf','Cavity','Overall','Wire','Pitch','Embedment'],dims):
-        present=[bool(re.search(r'(?<![\d.])'+re.escape(f'{v:g}')+r'\s*mm\b',t,re.I))
-                 for t in (test,draft,txt['geometry'])]
-        rows.append([label,f'{v:g} mm',*['read' if v else 'check detail' for v in present]])
+    for label,v in zip(endurance.FEATURES,dims,strict=True):
+        linked=[endurance.linked_value(label,v,t,i) for i,t in enumerate([test,draft])]
+        glyph=endurance.drawing_check(label,v,views)
+        rows.append([label,f'{v:g} mm',*['read' if ok else 'check detail' for ok in linked],
+                     glyph])
     stamp=lookup(r'"([^"]{0,55}thermal analysis only[^"]{0,90})"',method.split('9. Stamp Boundary')[-1])
     cert_id=lookup(r'Document No.:\s*([A-Z0-9-]+)',cert)
     source_id=lookup(r'Report Number:\s*([A-Z0-9-]+)',test)
     probe=lookup(r'At [\d.]+ min, (TC-\d+) recorded [\d.]+ degC rise',test)
     issuer=lookup(r'certification issued by ([^.]+)\.',cert)
-    comp.update(probe=probe,issuer=issuer,report=source_id,cert=cert_id,draft=stub,issued=issued,
+    comp.update(shift=float(shift),radius=float(radius),probe=probe,issuer=issuer,report=source_id,cert=cert_id,draft=stub,issued=issued,
                 next_rung=next_rung,proposed=amended,measured=bb-measured_mean,predicted=bb-sim_mean,
                 later=crm.time,lab_average=ta,signed=crs.time,sensor=txt['test'].splitlines()[0])
     comp.update(sizes=dims,tags=tags,scope_title=records['scope'].name,
-                matches=all(col=='read' for row in rows for col in row[2:4]),
-                ocr_missing=[row[0].lower() for row in rows if row[-1]!='read'])
+                matches=(all(col=='read' for row in rows for col in row[2:4]) and
+                         endurance.construction((test,draft,cert)) and source_id in cert and source_id in txt['run']),
+                ocr_missing=[row[0].lower() for row in rows if row[-1]=='unread'],
+                ocr_conflict=[row[0].lower() for row in rows if row[-1]=='conflict'],
+                ocr_size=[row[0].lower() for row in rows if row[-1]=='size only'],
+                bearing=all(re.search(r'non.load.bearing',v,re.I) for v in (test,cert)))
     table=Grid(['Channel','Limit','Test','Run','Crossing data'],
              [['Point maximum',f'{amb+bb:g} °C',f'{tb:g} min',f'{sim} min',
               f'{crs.lo:g} to {crs.hi:g} °C at {time[crs.index]:g}–{time[crs.index+1]:g} min'],
-             ['Mean',f'{amb+aa:g} °C',f'{ta:g} min',f'{crm.time:.0f} min',
+             ['Mean',f'{amb+aa:g} °C',f'{ta:g} min',f'{clock["mean"]} min',
               f'{crm.lo:g} to {crm.hi:g} °C at {time[crm.index]:g}–{time[crm.index+1]:g} min']],
              (1.3,1,1,1,2.1),(1,2,3))
     sections=[
         ('Signed comparison',[
+         f'Governing result for §7. The unexposed point rise of {bb:g} °C occurs first in both histories. '
+         f'Use the logged {probe} limit at {d:g} min and the interpolated surface maximum at {sim} min. '
+         f'The nine-point mean follows at {ta:g} min in the laboratory and {clock["mean"]} min in the model.',
          Grid(['S','D','E = S − D','u_val'],[[f'{sim} min',f'{d:g} min',f'{comp["E"]:+g} min',
             f'±{comp["u"]:.0f} min']]),
          f'{records["run"].name} against {source_id} §5. E ± u_val = {comp["E"]:+g} ± {comp["u"]:.0f} min. '
@@ -150,31 +162,50 @@ def evaluate(rec,records):
          f' respectively give RSS {comp["u"]:.2f} min before rounding. Check independence at review. '
          f'|E| is {"above" if comp["resolved"] else "within"} that uncertainty and '
          f'{"within" if comp["inside"] else "above"} the {pct:g}% of D limit of {comp["tolerance"]:g} min. '
-         f'The upper admissible S is {comp["maximum"]:g} min, or {math.floor(comp["maximum"])} min '
-         'if restricted to whole-minute predictions. '
-         f'Using the unrounded crossing {"leaves both tests unchanged" if all(comp[k]==actual[k] for k in ("resolved","inside")) else "changes a decision. Review rounding"}.']),
+         f'The primary band runs from {comp["minimum"]:g} min to {comp["maximum"]:g} min inclusive. '
+         f'The largest prediction allowed by that criterion is {comp["maximum"]:g} min, or '
+         f'{math.floor(comp["maximum"])} min if restricted to whole-minute predictions. '
+         f'The separate requirement to stay inside both tests would cap S at {comp["unqualified_limit"]:.2f} min. '
+         f'Using the unrounded crossing {"changes a decision. Review rounding before release" if comp["rounding_change"] else "leaves both tests unchanged"}.']),
         ('Surface response',[
          f'Start at {amb:g} °C. Add the {bb:g} °C point rise or {aa:g} °C mean rise. '
          'Interpolate each first crossing linearly as t₀ + Δt × (limit − T₀)/(T₁ − T₀). '
          'Only unexposed-face channels enter these comparisons.',
          table,
-         f'The point precedes the mean by {ta-tb:g} min in the test and {crm.time-crs.time:.0f} min in the run. '
+         f'The point precedes the mean by {clock["test_lag"]} min in the test and {clock["run_lag"]} min in the run. '
          f'At each point crossing, the local excess over the mean is about {bb:g} − {measured_mean:g} = '
          f'{bb-measured_mean:g} °C in the test and {bb:g} − {sim_mean:.2f} = {bb-sim_mean:.2f} °C in the run. '
-         f'The mean crossing alone is shifted by {crm.time-ta:+.0f} min. '
+         f'The mean crossing alone is shifted by {clock["shift_mean"]:+d} min. '
          f'The first limit to trip is the point criterion at {probe}, above a metallic tie course. '
          'The comparison uses the unexposed surface maximum. Internal tie temperature has no test equivalent.']),
         ('Configuration reconciliation',[
          f'{source_id} §2 and {cert_id} §1.2 against the simulation and the report geometry crosswalk '
          f'({tags[0]} to {tags[1]}). Dimension closure gives 2 × {dims[0]:g} mm + {dims[1]:g} mm = {dims[2]:g} mm. '
-         'The table flags numeric dimensions transcribed in each file. A text match alone does not establish revision identity.',
+         'The drawing column records optical reading of the same sheet. A linked value has a feature label. '
+         'Size only means the dimension appears with a unit but its location needs visual confirmation. '
+         'An unread callout or conflicting reading requires inspection of the original.',
          Grid(['Item','Certified','Test','Draft','Drawing OCR'],rows,(1.2,1.1,1,1,1.3))]),
         ('Rating and source control',[
-         f'Current rung in {cert_id} is {issued:g} min. The next threshold is {next_rung:g} min. '
+         f'Current rung in {cert_id} is {issued:g} min ({issued/60:g} h). The next threshold is '
+         f'{next_rung:g} min ({next_rung/60:g} h). '
          f'The signed test margin to it is {d-next_rung:+g} min. The proposed {amended:g} min would give '
-         f'{amended-next_rung:+g} min if substantiated. This sensitivity leaves the certified input unchanged.',
+         f'{amended-next_rung:+g} min if substantiated. That follows from the earlier of the proposed '
+         f'point and mean times, {float(amended_point):g} min and {float(amended_mean):g} min. '
+         'Keep the signed laboratory result in the comparison above.',
          f'Required stamp text under §9 (quoted for review only) — “{stamp}”'])
     ]
+    if radius<.5:
+        sections[1][1].append(
+            'Check a pure time delay as a possible explanation. The midpoint of the two unrounded '
+            f'endpoint errors minimizes the largest timing residual. Its reported value is '
+            f'{clock["common"]:+d} min. Both residuals would then be less than half a minute. '
+            'Translating the whole trace preserves the point-minus-mean temperature at first crossing, '
+            f'leaving a difference of {bb-sim_mean-(bb-measured_mean):+.2f} °C between model and test. '
+            'Thus matching the clocks alone leaves the spatial discrepancy in place. '
+            'The test mean is approximate. No temperature uncertainty was established for that difference. '
+            'No shift is applied to the validation result.')
+    note=endurance.stress(txt['run'],time,avg,peak,amb+aa,amb+bb,comp['maximum'])
+    if note:sections[1][1].append(note)
     return sections,txt,comp
 
 
@@ -184,7 +215,8 @@ def implications(txt,c):
     out={}
     a=abs(c['E'])
     sign='overpredicts' if c['E']>0 else 'underpredicts' if c['E']<0 else 'reproduces'
-    hold=not c['inside'] or c['resolved']
+    hold=(not c['inside'] or c['resolved'] or bool(c.get('ocr_conflict')) or
+          not c.get('matches',True) or c.get('rounding_change',False))
     release=('Withhold any unqualified validation claim.' if hold else
              'The observed discrepancy is inside both bounds for this exposure.')
     out['Disposition']=(
@@ -197,22 +229,32 @@ def implications(txt,c):
         f'The furnace simulation predicts {c["S"]:g} min against the certified test’s {c["D"]:g} min. '
         f'That gives a signed difference of {c["E"]:+g} ± {c["u"]:.0f} min '
         f'with an acceptance limit of {c["tolerance"]:g} min. '+release+
-        ' The separate rating stays as issued. A revised laboratory result needs formal documentation. '
+        f' The {c["proposed"]:g} min client revision remains unsubstantiated. '
+        f'Only {c["issuer"]} can change the existing {c["issued"]:g} min rating after formal laboratory reissue. '
         'This exposure cannot establish wildfire survival or justify such a statement in launch materials.')
     if 'measured' in c:
         engineering,drawing=c['tags']
         connected=all(re.search(r'\bsiliceous\b',txt[k],re.I) and re.search(r'galvaniz',txt[k],re.I)
                       and re.search('truss',txt[k],re.I) for k in ('cert','test','draft'))
-        if c['matches'] and connected and c['report'] in txt['cert']:
+        if c['matches'] and connected and c['report'] in txt['cert'] and not c['ocr_conflict']:
             out['Assembly identity']=(
                 f'The run header names {engineering}. Draft §§3.4–3.5 explicitly join it to drawing '
                 f'{drawing}. The certificate cites {c["report"]} as its test of record. The dimension '
                 'schedule below the crosswalk agrees in the draft, laboratory and certificate. Both leaves '
                 'use printed siliceous concrete with an open air space and continuous galvanized truss ties. '
+                +('Both records limit this comparison to non-load-bearing construction. ' if c.get('bearing') else '')+
                 'Accept identity at the documented assembly level. The output trace cannot independently attest '
                 'to every as-meshed contact or prove that a simulated maximum coincides spatially with a probe. '+
-                ('Check the drawing callout for '+', '.join(c['ocr_missing'])+' visually before issue.'
-                if c['ocr_missing'] else 'All listed sizes were also found on the drawing.'))
+                ('Check the drawing callouts for '+', '.join(c['ocr_missing']+c['ocr_size'])+' visually before issue.'
+                if c['ocr_missing'] or c['ocr_size'] else 'All listed sizes were also linked on the drawing.'))
+        else:
+            conflicts=', '.join(c['ocr_conflict'])
+            out['Assembly identity']=(
+                f'The run identifies {engineering}. The drawing reference is {drawing}. '
+                f'Check the cited laboratory file {c["report"]} against {c["cert"]} before asserting equivalence. '+
+                ('Optical readings flag a possible discrepancy for '+conflicts+'. Inspect those callouts. '
+                 if conflicts else 'The complete material, dimension and revision crosswalk is unresolved. ')+
+                'The timing comparison is conditional on resolving assembly identity.')
         event=re.search(r'(\d\d/\d\d/\d{4}) Confirmatory ([A-Z]+ \w+) test window at ([^(]+)',plain(txt['scope']))
         if event and 'wildfire' in plain(txt['method']).lower():
             date,exposure,lab=event.groups()
@@ -228,14 +270,17 @@ def implications(txt,c):
                 'construction with specified fuel, wind, standoff and heat-flux histories. Compare like '
                 'surface points and mean histories, state each signed S − D ± u_val with units and an '
                 'explicit applicable acceptance criterion. No exposure transfer by rating or time scaling.')
-        dt=(c['later']-c['signed'])-(c['lab_average']-c['D'])
+        clock=c['clock']
+        dt=clock['lag_change']
         dp=c['predicted']-c['measured']
         out['Model diagnosis']=(
-            f'The model changes the point-to-mean interval by {dt:+.0f} min at reporting precision. '
-            f'The hot spot relative to the mean changes by {dp:+.2f} °C. '+
+            f'The endpoint delays, run minus test, are {clock["shift_point"]:+d} min at the point '
+            f'and {clock["shift_mean"]:+d} min at the mean. Their average is {clock["common"]:+d} min. '
+            f'The point-to-mean interval changes by {dt:+d} min at reporting precision. '
+            f'The local excess over the mean changes by approximately {dp:+.2f} °C. '+
             ('The nearly common timing shift points first to bulk heating. Check furnace flux and time origin, '
              'surface exchange, moisture, volumetric heat capacity, material conductivity and cavity radiation. '
-             if abs(dt)<1 else 'The shift differs by endpoint. Audit both overall heating and local conduction. ')+
+             if clock['paired'] else 'The shift differs by endpoint. Audit both overall heating and local conduction. ')+
             'The point excess independently tests the bridge. Review tie contact, mesh and embedment and '
             f'align the numerical sample with {c["probe"]}. Neither symptom isolates a unique cause. '
             'This is a work recommendation. No recalibration or rerun has begun here.')
@@ -251,7 +296,8 @@ def implications(txt,c):
                  if c['proposed']>=c['next_rung'] else 'Even the proposed amendment falls short of the next rung. ')+
                 f'Only {c["issuer"]} may issue or restate the rating after laboratory reissue and new certification. '
                 'No change or outside request is made.')
-        out['Disposition']+=(' Route the finding to the reviewing engineer. They decide whether to '
+        out['Disposition']+=(' Hold unqualified release of Phase 1 and any launch language that relies on '
+            'this comparison. Route the finding to the reviewing engineer. They decide whether to '
             'release with a documented qualification, require rework, or require another suitable reference.'
             if hold else ' Preserve the exposure and assembly limits in the report.')
     entries=re.findall(r'(?m)^(\d+) \| (.+?) \| \[([X ])\]',txt['review'])
@@ -263,6 +309,6 @@ def implications(txt,c):
             f'The reporting requirement in item {validation[0]} can close on reviewer acceptance and incorporation '
             'of the signed error and uncertainty into the validation section. That is a reporting determination. '
             f'Already closed in the supplied checklist — {closed}. Leave open — {pending}. '
-            'Reconcile the case revision, methods, verification and units before final sign-off. '
+            +endurance.outstanding([q for q in entries if q[0] not in validation])+' '
             'No rework, new test or change to the register is documented by this analysis.')
     return out

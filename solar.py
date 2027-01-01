@@ -14,45 +14,19 @@ def cutoff(ins):
 
 
 def profile(raw,asof,feeder,lo,hi):
+    import loadwindow
     w=workbook(raw)
     try:
-        table=next(s for s in w if re.search('Interval',s.title,re.I))
-        if table.max_row>200000 or table.max_column>10:raise ValueError('unsupported interval matrix')
-        cells=list(table.iter_rows(values_only=True))
+        candidates=[s for s in w if re.search('Interval',s.title,re.I)]
+        if len(candidates)!=1:raise ValueError('ambiguous interval table')
+        table=candidates[0]
+        if (table.max_row or 0)>200000 or (table.max_column or 0)>18:raise ValueError('unsupported interval matrix')
+        return loadwindow.profile(table.iter_rows(values_only=True),asof,feeder,lo,hi)
     finally:w.close()
-    header=plain(' '.join(str(v) for row in cells[:4] for v in row))
-    if feeder not in header or 'kW' not in header or '15 min' not in header:raise ValueError('AMI identity')
-    end=asof.replace(day=1)
-    start=end.replace(year=end.year-1)
-    quarter=timedelta(minutes=15)
-    values={}
-    invalid=[]
-    for i,(stamp,kw,*rest) in enumerate(cells,1):
-        if not isinstance(stamp,datetime) or stamp<start or stamp>=end:continue
-        if stamp in values or (stamp-start)%quarter:raise ValueError('duplicate or off-grid timestamp')
-        if not isinstance(kw,(float,int)):raise ValueError('non-numeric sample')
-        values[stamp]=(kw,i)
-        if re.search(r'outage|load transfer|planned switching',' '.join(str(t) for t in rest),re.I):
-            invalid.append(stamp)
-    if not values:raise ValueError('no observations')
-    ordered=sorted(values)
-    # Require a full contiguous observed record for this calculation.
-    if ordered[0]!=start or ordered[-1]+quarter!=end or len(values)!=(end-start)//quarter:
-        raise ValueError('incomplete twelve-month AMI export')
-    bad=set(invalid)
-    def rows(a,b,inclusive=False):
-        return [(v,t,i) for t,(v,i) in values.items() if t not in bad and a<=60*t.hour+t.minute<b+int(inclusive)]
-    day=rows(lo,hi)
-    closed=rows(lo,hi,True)
-    all_hours=rows(0,1440)
-    return SimpleNamespace(start=start,end=end,day=min(day),all_hours=min(all_hours),count=len(day),
-          closed=min(closed),full=len(values),inclusive=len(closed),excluded=len(invalid),
-          month=[(d.strftime('%Y-%m'),len(obs),min(obs)[0]) for d in ordered if
-                 d.day==1 and d.hour==d.minute==0 and
-                 (obs:=[r for r in day if (r[1].year,r[1].month)==(d.year,d.month)])])
 
 
 def supplemental(rec,ins):
+    import loadwindow,math
     prior=rec.one(r'Screening_Memo.*\.docx')
     raw=plain(rec.text(prior))
     standard=rec.one('^SRP-')
@@ -68,14 +42,14 @@ def supplemental(rec,ins):
     revision=lookup(re.escape(ref)+r' \| (v\d+) \|',raw)
     old=numeric(r'Feeder minimum load identified \| ([\d.]+) MW',raw)
     name=lookup(r'To: (.+?) From:',raw)
-    keeper=lookup(r'Reviewed by: (?:/s/ )?(.+?) \d\d/\d\d/\d{4}',raw)
-    hours=re.search(r'daytime window (\d+):(\d+)–(\d+):(\d+)',rules)
+    window=lookup(r'Data window \| (\d\d/\d\d/\d{4}\s*[-–—]\s*\d\d/\d\d/\d{4})',raw)
+    cadence=lookup(r'Interval cadence \| (?:[A-Za-z-]+ )?\(?(\d+)\)?\s*min',raw)
+    hours=re.search(r'daytime window (\d+):(\d+)\s*[-–—]\s*(\d+):(\d+)',rules,re.I)
     a,b,c,d=map(int,hours.groups())
     r=profile(rec.raw(ami),date,feeder,60*a+b,60*c+d)
     kw,t,i=r.day
     other,u,o=r.all_hours
-    passed=mw*1000<=kw
-    headroom=kw-mw*1000
+    passed,headroom,ratio=loadwindow.decision(mw,kw)
     m=Memo('Supplemental review • revised determination',project+'   /   '+feeder,
        [('To',name),('From','Interconnection Studies • reviewing engineer'),
         ('Record date',signature),('Applicant',company),('Application',project+' • '+feeder+f' • {mw:g} MW solar'),
@@ -86,7 +60,11 @@ def supplemental(rec,ins):
     mapdoc=rec.one('Hosting_Capacity')
     a4=m.cite(mapdoc.name)
     mapline=next((x for x in rec.text(mapdoc).splitlines() if x.startswith(feeder+'|') and 'kV' in x),'')
-    statutory='SRP-3 Rev 3'
+    statutory=lookup(r'\b(SRP-\d+ Rev \d+)\b',rules)
+    if not all(re.search(s,rules,re.I) for s in (
+            r'fifteen.minute intervals',r'twelve \(12\) calendar months',r'100%.of.minimum.load',
+            r'five \(5\) business days',r'87[.]5%',r'twenty.four \(24\) months',r'DPS-07')):
+        raise ValueError('recheck screening revision and thresholds')
     status='PASS' if passed else 'FAIL'
     app_ids=set(re.findall(r'\bPXA-\d{4}-\d+\b',raw))
     entries=[]
@@ -99,32 +77,48 @@ def supplemental(rec,ins):
         entries.append((m.cite(q.name),len(lines)))
     if len(app_ids)==1:m.meta.append(('Application ID',next(iter(app_ids))))
     else:m.meta.append(('Application ID','No unique PXA number in the linked records. Confirm against intake before filing.'))
-    action=('Advance without a Study Agreement on Screen D. Withdraw the prior study referral, hold and '
-            'applicant notice insofar as based on this screen. Return the corrected file to Interconnection '
-            'Studies for completion of the independent screens before communicating a program decision.'
-            if passed else 'Advance to Study Agreement on Screen D and scope the low-load limitation explicitly.')
+    action=('Advance without a Study Agreement on Screen D. Withdraw any study referral or hold based solely '
+            'on this comparison. Return to Interconnection Studies to verify the remaining screens before '
+            'applicant correspondence.' if passed else
+            'Advance to a Study Agreement on Screen D. Scope the low-load limitation explicitly.')
     m.decision=(f'Screen D {status}. {mw:g} MW requested versus {kw/1000:g} MW daytime minimum '
                 f'({headroom/1000:+.3f} MW margin). '+action)
+    outside=not (60*a+b<=60*u.hour+u.minute<60*c+d)
+    compare=('This matches the minimum in the earlier memo. ' if math.isclose(old*1000,other) else
+             'This differs from the minimum cited in the earlier memo. ')
+    exclusion=(', '.join(f'{k} {v}' for k,v in sorted(r.within.items())) if r.within else 'none recorded')
+    report=(f'Operational flags in the entire reviewed period cover {sum(r.events.values()):,} starts.'
+            if r.event_column else
+            'The export contains no separate active event flags. Confirm against operations records at release.')
+    window_text=('Use the latest twelve complete calendar months' if r.latest_year else
+                 'The annual export is incomplete. Use the longest contiguous run of complete local days provided')
+    ratio_text=(f'{mw*1000:,.0f} kW / {kw:,.0f} kW = {ratio:.2f}%, against 100%.' if ratio is not None
+                else 'The denominator is nonpositive. Compare capacities directly and investigate possible reverse flow.')
     m.add('Correction of the countersigned record',
-        f'{statutory} §§4–6 {a1} requires recomputation and supersession even after countersignature. '
-        f'{ref} {revision} {a2}, reviewed by {keeper}, used {old:g} MW from a purported '
-        'hourly, rolling-year series. The supplied quarter-hour series reaches its absolute minimum '
-        f'of {other/1000:g} MW at {u:%Y-%m-%d %H:%M} local (row {o}). That is outside the solar '
-        f'window. The old comparison cannot support this disposition. The application arrived here after '
-        f'fast-track screening, and that history is unchanged.')
+        f'{statutory} §§4–6 {a1} requires recomputation and supersession where the determinations differ. '
+        f'The countersignature on {ref} {revision} {a2} does not preserve an inconsistent screen. '
+        f'Its parameter table used {window}, {cadence}-minute intervals and {old:g} MW. '
+        f'Compare its cadence and calendar endpoints with the required period below. '
+        f'The lowest eligible all-hours reading is {other/1000:g} MW at {u:%Y-%m-%d %H:%M} local, row {o}. '
+        +compare+('This start is outside the solar window. ' if outside else 'This start is in the solar window. ')+
+        'The available series alone cannot establish how the earlier reviewer computed that value. '
+        'Preserve the original fast-track record.')
     m.add('Independent interval worksheet',
         f'Use the warehouse feeder aggregate for {feeder} {a3}, AMI Interval Load, source column B in kW. '
-        f'Latest complete calendar months, {r.start:%m/%d/%Y} through {r.end-timedelta(days=1):%m/%d/%Y}. '
-        f'All {r.full:,} starts are unique, continuous and aligned to 15 minutes. No hourly resampling. '
-        f'Use local interval starts in [{hours[1]}:{hours[2]}, {hours[3]}:{hours[4]}), '
-        f'{r.count:,} observations. Exclusions for outage, transfer or planned switching: {r.excluded}. '
-        'No separate event flags were supplied. Reconcile any subsequent operator event log and rerun if necessary.',
+        f'{window_text}, {r.start:%m/%d/%Y} through {r.end-timedelta(days=1):%m/%d/%Y} '
+        f'({(r.end-r.start).days} days). All {r.full:,} starts are unique, continuous and aligned to 15 minutes. '
+        f'Select local interval starts in [{hours[1]}:{hours[2]}, {hours[3]}:{hours[4]}). '
+        f'Evaluate {r.count:,} observations covering {r.day_count} operating days. '
+        f'Excluded {r.excluded} in-window observations for outage, transfer or planned switching ({exclusion}). '+report,
         Grid(['Statistic','kW','Local start','Source row'],
             [['Daytime minimum',kw,f'{t:%Y-%m-%d %H:%M}',i],['All hours, diagnostic',other,f'{u:%Y-%m-%d %H:%M}',o]],
             (1.85,.85,2.18,1.14),(1,3)),
-        f'Screen D uses {mw*1000:,.0f} kW / {kw:,.0f} kW = {mw*100000/kw:.2f}%, against 100%. '
+        f'Screen D uses the daytime interval minimum. {ratio_text} '
+        f'The minimum occurs {r.ties} time'+('s' if r.ties!=1 else '')+'. '
+        'Recomputing the minimum day by day reproduces the governing timestamp, value and row. '
         f'Including the start at {hours[3]}:{hours[4]} would give {r.inclusive:,} observations '
-        f'and a minimum of {r.closed[0]:,.0f} kW. That convention is a sensitivity only.',
+        f'and a minimum of {r.closed[0]:,.0f} kW. This sensitivity would '
+        +('preserve' if loadwindow.decision(mw,r.closed[0])[0]==passed else 'reverse')+' the determination.',
         Grid(['Calendar month','Included starts','Minimum kW'],r.month,(2.3,1.86,1.86),(1,2)))
     track=' '.join(k for k,n in entries)
     mapped=(f'The published {mapline.split("|")[3]} MW hosting value {a4} is an older planning snapshot, '
@@ -146,6 +140,9 @@ def supplemental(rec,ins):
        'application within five business days of completion under §6. Confirm the current equipment '
        'list and remaining protection and telemetry requirements. This correction grants no permission to operate.',
        'Reviewing engineer signature  __________________________    Date  ____________')
+    # This is a closed numerical correction. A second unstructured explanation
+    # can reverse the meaning of the all-hours and required window statistics.
+    m.fixed_review=True
     return m
 
 
