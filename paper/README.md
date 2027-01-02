@@ -1,3 +1,5 @@
+> This is the earlier companion. Read the [new study](../revision) for the current entry. For the original instructions use [the complete earlier checkout](https://github.com/mironovrs/proofline-ple/tree/90b5c34eadcd404205d54917525e5e49f2fe98df).
+
 # Proofline · Research companion
 
 **A cable schedule earned 0.2743 and 0.9140 without changing a single byte in the schedule itself.** We changed which requirements the supporting workbook traced to the issued records. A separate calculation found that the least-cost design had less than 0.4% headroom against a particular increase in heating from adjacent cables. The grade and the engineering margin answer different questions.

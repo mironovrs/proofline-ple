@@ -1,1 +1,0 @@
-Delivered and reanalysed /filesystem/final_batch4__structural_task6_seismic_diaphragm_shear__blind/output/submission.zip from the exported design. 12 cases, 242 trials in the last sweep. Peak check 0.9459, cost USD 343,714.72. See the design basis for detailing assumptions and release holds. SHA-256 54d2ea471ea8f871a7c2e9db12b47dfd55aa08feef211a69ddc89791061d9a15

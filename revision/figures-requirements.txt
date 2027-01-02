@@ -1,0 +1,4 @@
+# Isolated figure and arithmetic environment. No competition files or API keys.
+numpy==2.5.5
+matplotlib==3.11.2
+pypdf==7.4.2

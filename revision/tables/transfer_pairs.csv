@@ -1,0 +1,4 @@
+actor,format,n,before,after,gained,lost,both,neither,change
+M,all,16,0,2,2,0,0,14,0.125
+M,0,8,0,1,1,0,0,7,0.125
+M,1,8,0,1,1,0,0,7,0.125

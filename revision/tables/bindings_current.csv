@@ -1,0 +1,15 @@
+intervention,expected_automatic,observed,n
+additional_live_revision,0,binding_review,27
+additional_live_revision,0,no_match,27
+additional_package,0,no_match,11
+all_revised,1,exact,10
+all_revised,1,link_review,1
+extension_case,1,exact,53
+extension_case,1,link_review,1
+new_folder,0,binding_review,27
+new_folder,0,no_match,27
+one_revision,1,exact,53
+one_revision,1,link_review,1
+retired,1,exact,53
+retired,1,link_review,1
+unmodified,1,exact,11
